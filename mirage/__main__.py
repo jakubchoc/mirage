@@ -2,16 +2,19 @@
 
     python -m mirage watch <logfile>   follow a live request log, serve the console
     python -m mirage scan  <logfile>   classify a finished log once, write an HTML report
+    python -m mirage learn <logfile>   profile the defended app from its own traffic
 
 watch is the running defender: it tails the log, keeps a rolling window, and
 serves a self-refreshing console on localhost. scan is the one-shot equivalent
-for a log that is already complete.
+for a log that is already complete. learn builds the model of the defended app
+(real surface, naming, stack) that believable decoys will later be drawn from.
 """
 from __future__ import annotations
 
 import argparse
 import threading
 
+from .appmodel import learn
 from .dashboard import render
 from .engine import DEFAULT_WINDOW, Engine
 from .ingest import read_all
@@ -35,11 +38,16 @@ def main() -> None:
     scan.add_argument("logfile")
     scan.add_argument("output", nargs="?", default="mirage.html")
 
+    learn_cmd = commands.add_parser("learn", help="profile the defended app from its traffic")
+    learn_cmd.add_argument("logfile")
+
     args = parser.parse_args()
     if args.command == "watch":
         _watch(args)
-    else:
+    elif args.command == "scan":
         _scan(args)
+    else:
+        _learn(args)
 
 
 def _watch(args: argparse.Namespace) -> None:
@@ -67,6 +75,10 @@ def _scan(args: argparse.Namespace) -> None:
         handle.write(render(detections))
     flagged = sum(detection.verdict.is_attacker for detection in detections)
     print(f"wrote {args.output}: {len(detections)} actors discovered, {flagged} flagged attacker")
+
+
+def _learn(args: argparse.Namespace) -> None:
+    print(learn(read_all(args.logfile)).summary())
 
 
 if __name__ == "__main__":

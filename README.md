@@ -69,6 +69,8 @@ experiments/
 ```
 
 ## License
+Copyright (C) 2026 jakubchoc
+
 **GNU AGPL-3.0** — see [`LICENSE`](LICENSE). Copyleft that holds even when the
 software is run as a network service, which fits a self-hosted defender: anyone
 who offers MIRAGE to others must share their changes back.

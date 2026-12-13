@@ -69,4 +69,6 @@ experiments/
 ```
 
 ## License
-Undecided — leaning **AGPL** (keep it open even if run as a service). TBD.
+**GNU AGPL-3.0** — see [`LICENSE`](LICENSE). Copyleft that holds even when the
+software is run as a network service, which fits a self-hosted defender: anyone
+who offers MIRAGE to others must share their changes back.

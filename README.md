@@ -59,8 +59,11 @@ python -m mirage watch <logfile>
 # classify a finished log once and write an HTML report
 python -m mirage scan <logfile> report.html
 
-# profile the defended app from its own traffic (feeds deception later)
+# profile the defended app from its own traffic (feeds deception)
 python -m mirage learn <logfile>
+
+# mint an app-native, per-install-keyed decoy for each flagged actor (pillar 2)
+python -m mirage decoy <logfile>
 ```
 
 The log is JSONL, one request per line (`{"ts", "path", "status", …}`) — the
@@ -78,6 +81,8 @@ mirage/                 the detection spine (pillar 1, runnable)
   fingerprint.py        behavioral feature vectors + weighted distance
   detector.py           actor -> {is_attacker, score, mode, evidence}
   appmodel.py           learn the defended app (surface, naming, stack) — feeds deception
+  secret.py             per-install secret key (Kerckhoffs: the only secret)
+  decoy.py              mint an app-native keyed decoy for a flagged actor (pillar 2)
   engine.py             rolling-window live loop tying it together
   dashboard.py          render detections as a console
   server.py             serve the live console on localhost

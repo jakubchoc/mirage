@@ -8,6 +8,11 @@ venv/
 # Generated analysis artifacts (reproducible from captures)
 experiments/layer0/dashboard.html
 
+# Per-install secret key — must never be committed (Kerckhoffs: the key is the
+# only secret; it lives on the operator's own infrastructure)
+.mirage/
+secret.key
+
 # OS / editor
 .DS_Store
 Thumbs.db

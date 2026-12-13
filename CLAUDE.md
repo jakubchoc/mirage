@@ -14,8 +14,10 @@ stable and separable, the unlabeled pipeline works, and it survives a real
 Cloudflare edge. First product code now lives in **`mirage/`** — the running
 detection spine (pillar 1 made runnable): ingest a live log → cluster by
 behavior → explained verdict → live console. Deception (pillar 2, designed in
-`docs/deception.md`) and the autonomous brain (pillar 3) plug into this spine
-next.
+`docs/deception.md`) has begun: `appmodel.py` learns the defended app, and
+`decoy.py` mints an app-native, per-install-keyed decoy per flagged actor
+(deterministic skeleton; the AI layer that invents decoy content plugs in with
+pillar 3, the autonomous brain).
 
 ## Running the experiments
 They run in **Kali (WSL) on localhost**, so every actor shares IP 127.0.0.1 and
@@ -37,7 +39,13 @@ wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage && pyt
 
 # classify a finished log once, write an HTML report
 wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage && python3 -m mirage scan <logfile> report.html"
+
+# mint a keyed decoy per flagged actor (learn -> detect -> mint)
+wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage && python3 -m mirage decoy <logfile>"
 ```
+
+The per-install secret key lives at `~/.mirage/secret.key` (0600), generated on
+first use and **never committed** — it is the only secret (`.gitignore`d).
 
 The console binds `127.0.0.1` (operator's own view, never a public surface — do
 not bind `0.0.0.0`).

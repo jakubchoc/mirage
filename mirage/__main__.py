@@ -3,11 +3,14 @@
     python -m mirage watch <logfile>   follow a live request log, serve the console
     python -m mirage scan  <logfile>   classify a finished log once, write an HTML report
     python -m mirage learn <logfile>   profile the defended app from its own traffic
+    python -m mirage decoy <logfile>   mint a keyed decoy for each flagged actor
 
 watch is the running defender: it tails the log, keeps a rolling window, and
 serves a self-refreshing console on localhost. scan is the one-shot equivalent
 for a log that is already complete. learn builds the model of the defended app
 (real surface, naming, stack) that believable decoys will later be drawn from.
+decoy runs the whole chain — learn the app, detect the hostile actors, and mint
+each one an app-native keyed decoy (pillar 2).
 """
 from __future__ import annotations
 
@@ -16,8 +19,10 @@ import threading
 
 from .appmodel import learn
 from .dashboard import render
+from .decoy import mint
 from .engine import DEFAULT_WINDOW, Engine
 from .ingest import read_all
+from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
 
 
@@ -41,13 +46,18 @@ def main() -> None:
     learn_cmd = commands.add_parser("learn", help="profile the defended app from its traffic")
     learn_cmd.add_argument("logfile")
 
+    decoy_cmd = commands.add_parser("decoy", help="mint a keyed decoy for each flagged actor")
+    decoy_cmd.add_argument("logfile")
+
     args = parser.parse_args()
     if args.command == "watch":
         _watch(args)
     elif args.command == "scan":
         _scan(args)
-    else:
+    elif args.command == "learn":
         _learn(args)
+    else:
+        _decoy(args)
 
 
 def _watch(args: argparse.Namespace) -> None:
@@ -79,6 +89,26 @@ def _scan(args: argparse.Namespace) -> None:
 
 def _learn(args: argparse.Namespace) -> None:
     print(learn(read_all(args.logfile)).summary())
+
+
+def _decoy(args: argparse.Namespace) -> None:
+    records = read_all(args.logfile)
+    app = learn(records)
+    secret = load_or_create()
+
+    engine = Engine()
+    for record in records:
+        engine.add(record)
+    flagged = [detection for detection in engine.detections() if detection.verdict.is_attacker]
+
+    if not flagged:
+        print("no hostile actors flagged — no decoys minted")
+        return
+
+    print(f"minting decoys for {len(flagged)} flagged actors:\n")
+    for detection in flagged:
+        decoy = mint(app, detection.actor, secret)
+        print(f"  {decoy.summary()}")
 
 
 if __name__ == "__main__":

@@ -6,13 +6,21 @@ each actor is judged with an explained verdict (detector), and the whole picture
 is served as a live console (dashboard, server). The engine ties them together
 over a rolling window of recent traffic.
 
-Pillar 1 (behavioral fingerprinting) made runnable. Deception and the autonomous
-brain (pillars 2 and 3) plug into this same spine later.
+Pillar 1 (behavioral fingerprinting) made runnable. Deception (pillar 2) begins
+here too: learn the defended app (appmodel), then mint an app-native keyed decoy
+for each flagged actor (decoy, secret). The autonomous brain (pillar 3) plugs
+into this same spine later.
 """
 from __future__ import annotations
 
+from .appmodel import AppModel, learn
+from .decoy import Decoy, mint
 from .detector import Verdict, classify
 from .engine import Detection, Engine, detect
 from .fingerprint import Request
+from .secret import load_or_create
 
-__all__ = ["Request", "Verdict", "classify", "Engine", "Detection", "detect"]
+__all__ = [
+    "Request", "Verdict", "classify", "Engine", "Detection", "detect",
+    "AppModel", "learn", "Decoy", "mint", "load_or_create",
+]

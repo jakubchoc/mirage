@@ -58,6 +58,11 @@ built it well, open-source, for small/self-hosting operators.
      real machine), this is one of the few *legal* ways to pierce the
      VPS/VPN/Tor attribution wall. It also feeds the behavioral fingerprint
      (pillar 1). This is a capability we explicitly want to build.
+   - **Full canary/deception design:** [`docs/deception.md`](docs/deception.md) —
+     keyed per-actor mimicry (AI-generated, indistinguishable, never the same),
+     token-pinned delivery to only the flagged actor, and a forensic evidence
+     package for law enforcement. Hard line: the bait never executes on the
+     attacker's machine; everything we learn comes from him contacting us.
 
 3. **Autonomous brain (AI)** — the defender that *reasons*: correlates signals
    with history, forms a hypothesis ("returning targeted actor, in recon, likely

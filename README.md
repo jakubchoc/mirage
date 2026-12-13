@@ -23,12 +23,16 @@ bring-your-own-LLM. Not a product; a public repo.
    learns. Defensive planner/worker, the mirror of ARTEX.
 
 ## Status
-**Concept + de-risk experiments.** No production code yet — we prove the core
-assumption before building anything: is a behavioral fingerprint stable (same
-actor → same signature) and separable (different actors → different signatures)
-enough to be useful?
+**De-risk done; the detection spine runs.** We first proved the core assumption —
+a behavioral fingerprint that is stable (same actor → same signature) and
+separable (different actors → different signatures) — across **Gates 0–9**, then
+turned pillar 1 into running code in [`mirage/`](mirage/): a live log is
+clustered into candidate actors and each gets an explained verdict, served on a
+localhost console. Deception (pillar 2, designed in
+[`docs/deception.md`](docs/deception.md)) and the autonomous brain (pillar 3)
+plug into this spine next.
 
-So far **Gates 0–9 pass** (full write-up in
+The gates (full write-up in
 [`experiments/layer0/RESULTS.md`](experiments/layer0/RESULTS.md)):
 
 | Gate | Question | Result |
@@ -45,10 +49,34 @@ is purely behavioral.
 
 - Full concept and roadmap: [`CONCEPT.md`](CONCEPT.md)
 
+## Run it
+Python 3, standard library only — no install, no dependencies. From the repo root:
+
+```bash
+# follow a live request log and serve the console at http://127.0.0.1:8600
+python -m mirage watch <logfile>
+
+# classify a finished log once and write an HTML report
+python -m mirage scan <logfile> report.html
+```
+
+The log is JSONL, one request per line (`{"ts", "path", "status", …}`) — the
+shape [`experiments/layer0/target.py`](experiments/layer0/target.py) writes.
+
 ## Repository layout
 ```
 CONCEPT.md              the full concept (problem, pillars, architecture, roadmap)
 CLAUDE.md               working conventions for this repo
+docs/
+  deception.md          pillar-2 canary/deception design
+mirage/                 the detection spine (pillar 1, runnable)
+  ingest.py             read a JSONL request stream (batch or live tail)
+  cluster.py            behavioral clustering: recover actors from the stream
+  fingerprint.py        behavioral feature vectors + weighted distance
+  detector.py           actor -> {is_attacker, score, mode, evidence}
+  engine.py             rolling-window live loop tying it together
+  dashboard.py          render detections as a console
+  server.py             serve the live console on localhost
 experiments/
   layer0/               fingerprint de-risk experiments (Gates 0-9)
     target.py           logging HTTP target under test

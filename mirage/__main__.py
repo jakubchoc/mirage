@@ -1,0 +1,73 @@
+"""MIRAGE command line.
+
+    python -m mirage watch <logfile>   follow a live request log, serve the console
+    python -m mirage scan  <logfile>   classify a finished log once, write an HTML report
+
+watch is the running defender: it tails the log, keeps a rolling window, and
+serves a self-refreshing console on localhost. scan is the one-shot equivalent
+for a log that is already complete.
+"""
+from __future__ import annotations
+
+import argparse
+import threading
+
+from .dashboard import render
+from .engine import DEFAULT_WINDOW, Engine
+from .ingest import read_all
+from .server import DEFAULT_HOST, DEFAULT_PORT, serve
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="mirage", description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    watch = commands.add_parser("watch", help="follow a live log and serve the console")
+    watch.add_argument("logfile")
+    watch.add_argument("--host", default=DEFAULT_HOST)
+    watch.add_argument("--port", type=int, default=DEFAULT_PORT)
+    watch.add_argument("--window", type=int, default=DEFAULT_WINDOW,
+                       help="max requests kept in the rolling window")
+    watch.add_argument("--no-replay", action="store_true",
+                       help="only watch new lines, do not replay existing log")
+
+    scan = commands.add_parser("scan", help="classify a finished log once")
+    scan.add_argument("logfile")
+    scan.add_argument("output", nargs="?", default="mirage.html")
+
+    args = parser.parse_args()
+    if args.command == "watch":
+        _watch(args)
+    else:
+        _scan(args)
+
+
+def _watch(args: argparse.Namespace) -> None:
+    engine = Engine(window=args.window)
+    ingest = threading.Thread(
+        target=engine.ingest_loop,
+        args=(args.logfile,),
+        kwargs={"from_start": not args.no_replay},
+        daemon=True,
+    )
+    ingest.start()
+    print(f"MIRAGE watching {args.logfile} — console at http://{args.host}:{args.port}")
+    try:
+        serve(engine, host=args.host, port=args.port)
+    except KeyboardInterrupt:
+        pass
+
+
+def _scan(args: argparse.Namespace) -> None:
+    engine = Engine()
+    for record in read_all(args.logfile):
+        engine.add(record)
+    detections = engine.detections()
+    with open(args.output, "w", encoding="utf-8") as handle:
+        handle.write(render(detections))
+    flagged = sum(detection.verdict.is_attacker for detection in detections)
+    print(f"wrote {args.output}: {len(detections)} actors discovered, {flagged} flagged attacker")
+
+
+if __name__ == "__main__":
+    main()

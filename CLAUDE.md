@@ -9,10 +9,13 @@ This is a **public repo, not a product**. Full concept in `CONCEPT.md`.
 user may be Czech, but nothing Czech goes into the repo.)
 
 ## Current phase
-Concept + **de-risk experiments** (`experiments/layer0/`). No production code
-yet. We validate the core assumption before building: is a behavioral
-fingerprint stable (same actor → same signature) and separable (different
-actors → different signatures)?
+De-risk done (`experiments/layer0/`, Gates 0-9): the behavioral fingerprint is
+stable and separable, the unlabeled pipeline works, and it survives a real
+Cloudflare edge. First product code now lives in **`mirage/`** — the running
+detection spine (pillar 1 made runnable): ingest a live log → cluster by
+behavior → explained verdict → live console. Deception (pillar 2, designed in
+`docs/deception.md`) and the autonomous brain (pillar 3) plug into this spine
+next.
 
 ## Running the experiments
 They run in **Kali (WSL) on localhost**, so every actor shares IP 127.0.0.1 and
@@ -23,6 +26,21 @@ is separated purely by behavior. Invoke via PowerShell (Git Bash mangles the
 wsl -d kali-linux -- bash /mnt/c/Users/jakub/Documents/git/mirage/experiments/layer0/run.sh
 wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage/experiments/layer0 && python3 analyze.py"
 ```
+
+## Running MIRAGE (the detection spine)
+Stdlib only, no install. Run from the repo root so the `mirage` package is on the
+path:
+
+```powershell
+# follow a live log and serve the console on localhost
+wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage && python3 -m mirage watch <logfile> --port 8600"
+
+# classify a finished log once, write an HTML report
+wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage && python3 -m mirage scan <logfile> report.html"
+```
+
+The console binds `127.0.0.1` (operator's own view, never a public surface — do
+not bind `0.0.0.0`).
 
 ## Conventions
 - **Python: stdlib only** in experiments (no pip) — avoids the Avast HTTPS/SSL

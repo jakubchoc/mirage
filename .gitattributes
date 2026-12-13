@@ -1,0 +1,4 @@
+# Normalize line endings to LF in the repo; shell scripts must stay LF so they
+# run under bash when cloned on Linux (Kali/WSL).
+* text=auto eol=lf
+*.sh text eol=lf

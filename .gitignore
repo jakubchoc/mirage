@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Generated analysis artifacts (reproducible from captures)
+experiments/layer0/dashboard.html
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

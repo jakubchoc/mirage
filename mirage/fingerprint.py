@@ -68,7 +68,7 @@ def feature_weights(labels: list[str], vectors: list[Vector]) -> Weights:
     signal and earns a high weight; a feature that wobbles regardless of who the
     actor is earns a low one. Estimated from repeated sessions per actor.
     """
-    standardized = _standardize(vectors)
+    standardized = standardize(vectors)
     grouped = _group_by_label(labels, standardized)
     weights = {}
     for name in FEATURE_NAMES:
@@ -80,7 +80,7 @@ def feature_weights(labels: list[str], vectors: list[Vector]) -> Weights:
 
 
 def reidentification(labels: list[str], vectors: list[Vector], weights: Weights | None = None) -> dict:
-    scaled = _standardize(vectors)
+    scaled = standardize(vectors)
     correct = sum(
         labels[index] == labels[_nearest_other(index, scaled, weights)]
         for index in range(len(scaled))
@@ -109,7 +109,8 @@ def _fraction(flags) -> float:
     return sum(flags) / len(flags) if flags else 0.0
 
 
-def _standardize(vectors: list[Vector]) -> list[Vector]:
+def standardize(vectors: list[Vector]) -> list[Vector]:
+    """Z-score each feature across the batch, so unlike scales compare fairly."""
     moments = {}
     for name in FEATURE_NAMES:
         values = [vector[name] for vector in vectors]

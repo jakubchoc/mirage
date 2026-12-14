@@ -24,7 +24,7 @@ import re
 import statistics
 from urllib.parse import unquote
 
-from .fingerprint import FEATURE_NAMES, SENSITIVE_PATH, Request, _standardize, distance, extract_features
+from .fingerprint import FEATURE_NAMES, SENSITIVE_PATH, Request, distance, extract_features, standardize
 
 # Payload shape, split by kind so two injection actors do not read as one: an SQL
 # prober and an XSS prober differ sharply here even though both look "deep" and
@@ -104,7 +104,7 @@ def merge_segments(segments: list[list[Request]], radius: float = MERGE_RADIUS) 
     if len(segments) < 2:
         return segments
 
-    vectors = _standardize([extract_features(segment) for segment in segments])
+    vectors = standardize([extract_features(segment) for segment in segments])
     clustered = [list(segments[0])]
     for index in range(1, len(segments)):
         if distance(vectors[index - 1], vectors[index], VOLUME_BLIND) < radius:

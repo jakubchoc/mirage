@@ -4,13 +4,16 @@
     python -m mirage scan  <logfile>   classify a finished log once, write an HTML report
     python -m mirage learn <logfile>   profile the defended app from its own traffic
     python -m mirage decoy <logfile>   mint a keyed decoy for each flagged actor
+    python -m mirage remember <logfile> recognize actors seen before, remember new ones
 
 watch is the running defender: it tails the log, keeps a rolling window, and
 serves a self-refreshing console on localhost. scan is the one-shot equivalent
 for a log that is already complete. learn builds the model of the defended app
 (real surface, naming, stack) that believable decoys will later be drawn from.
 decoy runs the whole chain — learn the app, detect the hostile actors, and mint
-each one an app-native keyed decoy (pillar 2).
+each one an app-native keyed decoy (pillar 2). remember gives actors a memory
+that outlives the window: each detected actor is matched against the persistent
+store and reported as returning or new.
 """
 from __future__ import annotations
 
@@ -21,8 +24,10 @@ from .appmodel import learn
 from .dashboard import render
 from .decoy import mint
 from .engine import DEFAULT_WINDOW, Engine
+from .fingerprint import extract_features
 from .ingest import read_all
 from .llm import from_env
+from .memory import ActorMemory
 from .mimicry import body_for
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
@@ -51,6 +56,12 @@ def main() -> None:
     decoy_cmd = commands.add_parser("decoy", help="mint a keyed decoy for each flagged actor")
     decoy_cmd.add_argument("logfile")
 
+    remember_cmd = commands.add_parser("remember", help="recognize returning actors, remember new ones")
+    remember_cmd.add_argument("logfile")
+    remember_cmd.add_argument("--db", default=None, help="actor store path (default ~/.mirage/actors.db)")
+    remember_cmd.add_argument("--threshold", type=float, default=None,
+                              help="recognition distance (lower = stricter)")
+
     args = parser.parse_args()
     if args.command == "watch":
         _watch(args)
@@ -58,8 +69,10 @@ def main() -> None:
         _scan(args)
     elif args.command == "learn":
         _learn(args)
-    else:
+    elif args.command == "decoy":
         _decoy(args)
+    else:
+        _remember(args)
 
 
 def _watch(args: argparse.Namespace) -> None:
@@ -116,6 +129,35 @@ def _decoy(args: argparse.Namespace) -> None:
         for line in body_for(app, decoy, llm).splitlines():
             print(f"      {line}")
         print()
+
+
+def _remember(args: argparse.Namespace) -> None:
+    engine = Engine()
+    for record in read_all(args.logfile):
+        engine.add(record)
+    detections = engine.detections()
+
+    memory = _open_memory(args)
+    print(f"matching {len(detections)} detected actors against {memory.known_count()} remembered:\n")
+    returning = 0
+    for detection in detections:
+        recognition = memory.recognize(extract_features(detection.requests))
+        returning += recognition.is_returning
+        status = "RETURNING" if recognition.is_returning else "new"
+        verdict = "attacker" if detection.verdict.is_attacker else "clean"
+        print(f"  {recognition.actor_id}  {status:9}  seen {recognition.sightings}x  "
+              f"(nearest {recognition.nearest_distance:.2f})  [{verdict}]")
+    memory.close()
+    print(f"\n{returning} returning, {len(detections) - returning} new")
+
+
+def _open_memory(args: argparse.Namespace) -> ActorMemory:
+    options = {}
+    if args.db:
+        options["path"] = args.db
+    if args.threshold is not None:
+        options["threshold"] = args.threshold
+    return ActorMemory(**options)
 
 
 if __name__ == "__main__":

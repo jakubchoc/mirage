@@ -48,10 +48,16 @@ python -m mirage scan <logfile> report.html
 
 # mint a keyed decoy per flagged actor (learn -> detect -> mint)
 python -m mirage decoy <logfile>
+
+# recognize returning actors across time, remember new ones
+python -m mirage remember <logfile>
 ```
 
 The per-install secret key lives at `~/.mirage/secret.key` (0600), generated on
-first use and **never committed** — it is the only secret (`.gitignore`d).
+first use and **never committed** — it is the only secret (`.gitignore`d). Actor
+memory persists to **SQLite** at `~/.mirage/actors.db` (stdlib, no server — true
+to the simple-install rule). Postgres is deferred until MIRAGE is a real
+multi-source deployment; the store is kept swappable so that move is easy.
 
 The console binds `127.0.0.1` (operator's own view, never a public surface — do
 not bind `0.0.0.0`).

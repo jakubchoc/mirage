@@ -22,6 +22,8 @@ from .dashboard import render
 from .decoy import mint
 from .engine import DEFAULT_WINDOW, Engine
 from .ingest import read_all
+from .llm import from_env
+from .mimicry import body_for
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
 
@@ -105,10 +107,15 @@ def _decoy(args: argparse.Namespace) -> None:
         print("no hostile actors flagged — no decoys minted")
         return
 
-    print(f"minting decoys for {len(flagged)} flagged actors:\n")
+    llm = from_env()
+    source = f"LLM ({llm.model})" if llm else "deterministic fallback"
+    print(f"minting decoys for {len(flagged)} flagged actors — content via {source}:\n")
     for detection in flagged:
         decoy = mint(app, detection.actor, secret)
         print(f"  {decoy.summary()}")
+        for line in body_for(app, decoy, llm).splitlines():
+            print(f"      {line}")
+        print()
 
 
 if __name__ == "__main__":

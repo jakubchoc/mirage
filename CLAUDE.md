@@ -15,9 +15,11 @@ Cloudflare edge. First product code now lives in **`mirage/`** — the running
 detection spine (pillar 1 made runnable): ingest a live log → cluster by
 behavior → explained verdict → live console. Deception (pillar 2, designed in
 `docs/deception.md`) has begun: `appmodel.py` learns the defended app, and
-`decoy.py` mints an app-native, per-install-keyed decoy per flagged actor
-(deterministic skeleton; the AI layer that invents decoy content plugs in with
-pillar 3, the autonomous brain).
+`decoy.py` mints an app-native, per-install-keyed decoy per flagged actor, and
+`mimicry.py` fills it with believable content — LLM-generated when a backend is
+configured (`llm.py`, any OpenAI-compatible endpoint via `MIRAGE_LLM_BASE` +
+`MIRAGE_LLM_MODEL`; a local LM Studio/Ollama needs no key and no network exit),
+deterministic otherwise. The autonomous brain (pillar 3) builds on this seam.
 
 ## Running the experiments
 They run in **Kali (WSL) on localhost**, so every actor shares IP 127.0.0.1 and

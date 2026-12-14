@@ -94,6 +94,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   decoy.py              mint an app-native keyed decoy for a flagged actor (pillar 2)
   mimicry.py            generate the decoy's believable body (LLM or deterministic)
   llm.py                optional bring-your-own LLM backend (out-of-band only)
+  tripwire.py           catch a touch on a decoy — the zero-false-positive signal
   engine.py             rolling-window live loop tying it together
   dashboard.py          render detections as a console
   server.py             serve the live console on localhost

@@ -19,7 +19,9 @@ behavior → explained verdict → live console. Deception (pillar 2, designed i
 `mimicry.py` fills it with believable content — LLM-generated when a backend is
 configured (`llm.py`, any OpenAI-compatible endpoint via `MIRAGE_LLM_BASE` +
 `MIRAGE_LLM_MODEL`; a local LM Studio/Ollama needs no key and no network exit),
-deterministic otherwise. The autonomous brain (pillar 3) builds on this seam.
+deterministic otherwise. `tripwire.py` catches a touch on a decoy as a
+zero-false-positive, attribution-tiered signal. The autonomous brain (pillar 3)
+builds on this seam.
 
 ## Running the experiments
 They run in **Kali (WSL) on localhost**, so every actor shares IP 127.0.0.1 and

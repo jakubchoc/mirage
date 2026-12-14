@@ -21,9 +21,10 @@ from .fingerprint import Request
 from .llm import Llm, from_env
 from .mimicry import body_for
 from .secret import load_or_create
+from .tripwire import Touch, Tripwire
 
 __all__ = [
     "Request", "Verdict", "classify", "Engine", "Detection", "detect",
     "AppModel", "learn", "Decoy", "mint", "load_or_create",
-    "Llm", "from_env", "body_for",
+    "Llm", "from_env", "body_for", "Tripwire", "Touch",
 ]

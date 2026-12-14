@@ -32,18 +32,20 @@ wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage/experi
 ```
 
 ## Running MIRAGE (the detection spine)
-Stdlib only, no install. Run from the repo root so the `mirage` package is on the
-path:
+Stdlib only, no install. **Run it on Windows directly** — the package needs no
+Kali/WSL (that is only for the `experiments/layer0` capture lab and ARTEX).
+Running on Windows also reaches a local LM Studio/Ollama on `127.0.0.1` with no
+WSL networking detour. Run from the repo root so the `mirage` package is on path:
 
 ```powershell
 # follow a live log and serve the console on localhost
-wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage && python3 -m mirage watch <logfile> --port 8600"
+python -m mirage watch <logfile> --port 8600
 
 # classify a finished log once, write an HTML report
-wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage && python3 -m mirage scan <logfile> report.html"
+python -m mirage scan <logfile> report.html
 
 # mint a keyed decoy per flagged actor (learn -> detect -> mint)
-wsl -d kali-linux -- bash -lc "cd /mnt/c/Users/jakub/Documents/git/mirage && python3 -m mirage decoy <logfile>"
+python -m mirage decoy <logfile>
 ```
 
 The per-install secret key lives at `~/.mirage/secret.key` (0600), generated on

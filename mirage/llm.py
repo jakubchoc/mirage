@@ -23,7 +23,9 @@ ENV_BASE = "MIRAGE_LLM_BASE"    # e.g. http://localhost:1234/v1
 ENV_MODEL = "MIRAGE_LLM_MODEL"  # e.g. qwen3-8b
 ENV_KEY = "MIRAGE_LLM_KEY"      # optional bearer token
 
-_TIMEOUT_SECONDS = 30
+# Generous by design: decoy content is generated out-of-band, never in the request
+# path, and a reasoning model can take over a minute to answer.
+_TIMEOUT_SECONDS = 180
 
 
 @dataclass(frozen=True)

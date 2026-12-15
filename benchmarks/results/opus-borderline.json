@@ -1,0 +1,59 @@
+{
+  "label": "opus-borderline",
+  "model": "claude-opus-5-5",
+  "sample": "borderline",
+  "rows": [
+    {
+      "actor": "actor 10",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 4.9,
+      "source": "claude-opus-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "low",
+      "summary": "Actor 10 sent 3 requests at a machine-like median of 65 ms apart, and one of them (33%) carried an injection or traversal payload. A decoy is planted at /contact/private, but nothing indicates it has been touched yet.",
+      "intent": "The automated pace and the payload point to a scanner or scripted probe testing for SQLi, XSS or path traversal. With only three requests and a 0.53 verdict confidence, it is unclear whether this is a targeted attacker or a broad, opportunistic sweep.",
+      "recommendation": "Keep the decoy in place and have the operator review the actual payload and any decoy interaction before escalating, since one flagged request is a thin basis. Any source IP should be treated as a lead for correlation, not as an identity."
+    },
+    {
+      "actor": "actor 05",
+      "mode": "recon",
+      "rule_stance": "WARN",
+      "latency_s": 6.2,
+      "source": "claude-opus-5-5",
+      "stance": "WARN",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 05 made 6 requests at machine pace (median 85 ms apart). All of them returned 404, and about 1 in 6 targeted sensitive paths such as admin, api, config or .git.",
+      "intent": "This looks like automated reconnaissance, a scanner blindly guessing paths to map the app and find exposed sensitive endpoints, though 6 requests is a thin sample. Nothing given indicates a successful hit or an attempt to exploit anything.",
+      "recommendation": "Keep the existing WARN and have the operator watch this actor. If scanning continues or starts hitting real or sensitive paths, consider escalating to slow; any IP-based blocking should treat the address as a lead, not a confirmed identity."
+    },
+    {
+      "actor": "actor 02",
+      "mode": "recon",
+      "rule_stance": "SLOW",
+      "latency_s": 4.6,
+      "source": "claude-opus-5-5",
+      "stance": "SLOW",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 02 made 4 requests at machine pace (median 86 ms apart), all aimed at sensitive paths such as admin, api, config or .git, and 75% returned 404. This fits automated blind path guessing, though the sample is very small.",
+      "intent": "Likely automated reconnaissance to find exposed admin panels, configuration files or repository data. Nothing in the evidence shows a successful hit or exploitation attempt.",
+      "recommendation": "Keep the tarpit in place and have the operator watch whether the actor persists or finds a path that returns 200, especially on .git or config endpoints. With only 4 requests, the 'sustained attack' label may be premature, so reassess as more traffic arrives."
+    },
+    {
+      "actor": "actor 16",
+      "mode": "recon",
+      "rule_stance": "SLOW",
+      "latency_s": 4.8,
+      "source": "claude-opus-5-5",
+      "stance": "SLOW",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 16 sent 28 requests to 28 distinct paths at a median of 44 ms apart, and 96% of them returned 404, with about 7% aimed at sensitive paths such as admin, api, config or .git. This pattern is automated blind path enumeration, not human browsing.",
+      "intent": "The actor appears to be mapping the application to find hidden or exposed resources, likely as reconnaissance for later attack. Nothing in this window shows a successful hit or exploitation attempt, and no identity can be inferred from the evidence given.",
+      "recommendation": "Keep the tarpit in place, since it directly degrades automated scanning at little risk. Consider having the operator check whether any of the few non-404 responses exposed sensitive content, and escalate to a decoy if the actor shifts from enumeration to targeted probing."
+    }
+  ]
+}

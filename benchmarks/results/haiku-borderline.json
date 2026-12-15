@@ -1,0 +1,59 @@
+{
+  "label": "haiku-borderline",
+  "model": "claude-haiku-5-5",
+  "sample": "borderline",
+  "rows": [
+    {
+      "actor": "actor 10",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 3.1,
+      "source": "claude-haiku-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "low",
+      "summary": "Actor 10 sent only 3 requests in this window, one of which carried an injection or traversal payload, at a median of 65 ms between requests, which is consistent with automated tooling. The sample is too small to establish a pattern, and the rule's own confidence is 0.53.",
+      "intent": "The evidence suggests probing for injection or path-traversal weaknesses, but the intent is not established. Reconnaissance by a scanner, a misfiring client, or a benign crawler could also produce this pattern.",
+      "recommendation": "Keep the decoy at /contact/private and monitor whether the actor returns to it or sends further payloads. Review the decoy interaction log for any requests beyond the three observed, and treat the source IP only as a lead, not an identity."
+    },
+    {
+      "actor": "actor 05",
+      "mode": "recon",
+      "rule_stance": "WARN",
+      "latency_s": 3.2,
+      "source": "claude-haiku-5-5",
+      "stance": "DECOY",
+      "diverged": true,
+      "confidence": "low",
+      "summary": "Actor 05 sent 6 requests in this window, all of which returned 404, with about one in six touching sensitive paths such as admin, api, config, or .git, at a steady machine-like pace (median 85 ms). This pattern fits blind path enumeration, but the sample is very small and the 0.63 verdict is moderate.",
+      "intent": "Most likely reconnaissance, looking for exposed admin, configuration, or repository paths; the evidence does not show exploitation or data access. The source IP is only a lead and does not identify the actor.",
+      "recommendation": "Keep the existing warning alert for the operator and watch for further requests from this source before any blocking. Consider routing further requests to a decoy so probing activity is recorded without exposing real paths, and review whether any sensitive path actually exists on the production app."
+    },
+    {
+      "actor": "actor 02",
+      "mode": "recon",
+      "rule_stance": "SLOW",
+      "latency_s": 3.8,
+      "source": "claude-haiku-5-5",
+      "stance": "DECOY",
+      "diverged": true,
+      "confidence": "medium",
+      "summary": "Actor 02 sent 4 requests in this window, 75% to missing paths and all to sensitive-looking paths such as admin, api, config, and .git, at a machine-like pace of about 86 ms. This pattern fits automated blind path guessing, but the sample is very small and the IP address is only a lead, not a confirmed identity.",
+      "intent": "Most likely reconnaissance: mapping the app for exposed admin, configuration, or source-control artifacts. Whether this is part of a larger campaign cannot be determined from four requests.",
+      "recommendation": "Keep the existing slow response in place, and consider routing this actor to a decoy so that further path probing is recorded without exposing the real surface. Review whether the sensitive paths are actually reachable, since the .git and config probes deserve a check regardless of this actor's behavior."
+    },
+    {
+      "actor": "actor 16",
+      "mode": "recon",
+      "rule_stance": "SLOW",
+      "latency_s": 3.2,
+      "source": "claude-haiku-5-5",
+      "stance": "DECOY",
+      "diverged": true,
+      "confidence": "medium",
+      "summary": "Actor 16 is very likely automated reconnaissance: 28 requests across 28 distinct paths, 96% returning 404, a median of 44 ms between requests, and 7% of hits aimed at sensitive areas like admin, api, config, and .git. The 0.72 verdict is consistent with this, though the window is small.",
+      "intent": "Mapping the application's attack surface by blind path enumeration, probably looking for exposed admin interfaces, configuration, or version-control artifacts. No evidence yet of successful access or exploitation.",
+      "recommendation": "Keep the existing slow response in place and consider routing this actor to decoy paths that mimic admin, api, config, and .git endpoints so the operator can observe the tooling's next steps without exposing real assets. Treat the source IP as a lead only and verify it against other telemetry before any attribution or blocking decision."
+    }
+  ]
+}

@@ -30,7 +30,8 @@ turned pillar 1 into running code in [`mirage/`](mirage/): a live log is
 clustered into candidate actors and each gets an explained verdict, served on a
 localhost console. Deception (pillar 2, designed in
 [`docs/deception.md`](docs/deception.md)) and the autonomous brain (pillar 3)
-plug into this spine next.
+now build on this spine — a believable per-actor keyed decoy, a graded response
+(warn → slow → route to a decoy), and a grounded, advisory analyst assessment.
 
 The gates (full write-up in
 [`experiments/layer0/RESULTS.md`](experiments/layer0/RESULTS.md)):
@@ -84,6 +85,29 @@ export MIRAGE_LLM_BASE=http://localhost:1234/v1   # LM Studio; Ollama is :11434/
 export MIRAGE_LLM_MODEL=<model-name>
 ```
 
+### Choosing a model for the brain
+The same `MIRAGE_LLM_*` backend drives the **pillar-3 analyst brain**, and the
+choice matters more than it looks. We benchmarked the brain across a local Qwen
+and Claude Haiku / Opus / Fable on the same incidents — full numbers and verbatim
+assessments in [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md):
+
+- **On clear-cut attacks the model barely matters** — every backend reached the
+  same verdict and the same action. Pick for speed and cost.
+- **On borderline actors the judgment splits — and that is where a model earns its
+  cost.** On thin signals (a weak injection, a scanner just under the escalation
+  line) the strongest model reserved deception for a genuinely committed act, and
+  even questioned the rule's own label; a cheaper model was quicker to spend a
+  decoy on a mere scanner; the local model never lowered its confidence on a weak
+  signal.
+
+So pick **by role, not by a single winner**: a cheap, fast model (e.g. Haiku) is a
+fine default while the brain only *advises* and the rule still acts; a stronger
+model (e.g. Opus) earns its latency and cost when you want to trust the brain's
+call on an ambiguous actor — or ever let it drive the response itself; a local
+model when being free and offline outweighs its overconfidence. Run the benchmark
+on your own backend: `python benchmarks/run_brain.py <label>` (add `--borderline`
+for the hard cases), then `python benchmarks/compare.py`.
+
 The log is JSONL, one request per line (`{"ts", "path", "status", …}`) — the
 shape [`experiments/layer0/target.py`](experiments/layer0/target.py) writes.
 
@@ -108,6 +132,10 @@ mirage/                 the detection spine (pillar 1, runnable)
   engine.py             rolling-window live loop tying it together
   dashboard.py          render detections as a console
   server.py             serve the live console on localhost
+benchmarks/             compare LLM backends for the pillar-3 brain
+  run_brain.py          assess a fixed incident set with any backend (or the heuristic)
+  compare.py            aggregate the runs into RESULTS.md — the model-choice guide
+  RESULTS.md            brain model comparison (Qwen / Haiku / Opus / Fable)
 experiments/
   layer0/               fingerprint de-risk experiments (Gates 0-9)
     target.py           logging HTTP target under test

@@ -1,0 +1,59 @@
+{
+  "label": "heuristic-borderline",
+  "model": "heuristic",
+  "sample": "borderline",
+  "rows": [
+    {
+      "actor": "actor 10",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 0.0,
+      "source": "heuristic",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "low",
+      "summary": "Automated injection activity over 3 requests \u2014 33% of requests carried injection/traversal payloads (SQLi/XSS/path-traversal).",
+      "intent": "Probing for an injectable flaw (SQLi/XSS/traversal) to exploit.",
+      "recommendation": "Keep him in the decoy and keep collecting \u2014 he has committed a hostile act. Do not tip him off."
+    },
+    {
+      "actor": "actor 05",
+      "mode": "recon",
+      "rule_stance": "WARN",
+      "latency_s": 0.0,
+      "source": "heuristic",
+      "stance": "WARN",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Automated recon activity over 6 requests \u2014 100% of requests hit missing paths (404) \u2014 blind path guessing.",
+      "intent": "Mapping the attack surface \u2014 enumerating paths to find a way in.",
+      "recommendation": "Monitor; the alert stands. Escalate if the activity intensifies."
+    },
+    {
+      "actor": "actor 02",
+      "mode": "recon",
+      "rule_stance": "SLOW",
+      "latency_s": 0.0,
+      "source": "heuristic",
+      "stance": "SLOW",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Automated recon activity over 4 requests \u2014 75% of requests hit missing paths (404) \u2014 blind path guessing.",
+      "intent": "Mapping the attack surface \u2014 enumerating paths to find a way in.",
+      "recommendation": "Hold the tarpit and watch for a decoy bite; escalate to a decoy on a clear exploit attempt."
+    },
+    {
+      "actor": "actor 16",
+      "mode": "recon",
+      "rule_stance": "SLOW",
+      "latency_s": 0.0,
+      "source": "heuristic",
+      "stance": "SLOW",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Automated recon activity over 28 requests \u2014 96% of requests hit missing paths (404) \u2014 blind path guessing.",
+      "intent": "Mapping the attack surface \u2014 enumerating paths to find a way in.",
+      "recommendation": "Hold the tarpit and watch for a decoy bite; escalate to a decoy on a clear exploit attempt."
+    }
+  ]
+}

@@ -28,25 +28,29 @@ from mirage.llm import from_env
 ROOT = Path(__file__).resolve().parent.parent
 CAPTURE = ROOT / "experiments" / "layer0" / "capture_real.jsonl"
 RESULTS = Path(__file__).resolve().parent / "results"
-SAMPLE = 4  # strongest flagged incidents, fixed across backends
+SAMPLE = 4  # how many flagged incidents to assess, fixed across backends
 
 
-def sample_incidents():
+def sample_incidents(borderline: bool):
     records = read_all(str(CAPTURE))
     engine = Engine(responder=Responder(learn(records), load_or_create()))
     for record in records:
         engine.add(record)
     flagged = [incident for incident in engine.incidents() if incident.detection.verdict.is_attacker]
+    # Strongest: clear-cut attacks every model agrees on. Borderline: the weakest
+    # signals near the decision thresholds, where judgment (and divergence) shows.
+    flagged.sort(key=lambda incident: incident.detection.verdict.score, reverse=not borderline)
     return flagged[:SAMPLE]
 
 
 def main() -> None:
     if len(sys.argv) < 2:
-        raise SystemExit("usage: python benchmarks/run_brain.py <label>")
+        raise SystemExit("usage: python benchmarks/run_brain.py <label> [--borderline]")
     label = sys.argv[1]
+    borderline = "--borderline" in sys.argv[2:]
     llm = from_env()
     rows = []
-    for incident in sample_incidents():
+    for incident in sample_incidents(borderline):
         start = time.time()
         assessment = assess(incident, llm)
         rows.append({
@@ -65,6 +69,7 @@ def main() -> None:
     RESULTS.mkdir(exist_ok=True)
     out = RESULTS / f"{label}.json"
     out.write_text(json.dumps({"label": label, "model": llm.model if llm else "heuristic",
+                               "sample": "borderline" if borderline else "strongest",
                                "rows": rows}, indent=2), encoding="utf-8")
     fell_back = sum(row["source"] == "heuristic" for row in rows)
     average = sum(row["latency_s"] for row in rows) / len(rows)

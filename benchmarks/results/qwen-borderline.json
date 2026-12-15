@@ -1,0 +1,59 @@
+{
+  "label": "qwen-borderline",
+  "model": "qwen3.6-35b-a3b",
+  "sample": "borderline",
+  "rows": [
+    {
+      "actor": "actor 10",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 54.1,
+      "source": "qwen3.6-35b-a3b",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "The actor generated three rapid requests at machine pace, with one containing injection payloads routed to a planted decoy. This pattern indicates automated vulnerability scanning rather than confirmed human exploitation.",
+      "intent": "The actor is likely probing for web application weaknesses using an automated scanner. Continued monitoring will determine if the activity escalates beyond initial reconnaissance.",
+      "recommendation": "Maintain the current decoy routing to safely collect additional behavioral data before escalating. Track the session for payload delivery attempts or credential harvesting indicators."
+    },
+    {
+      "actor": "actor 05",
+      "mode": "recon",
+      "rule_stance": "WARN",
+      "latency_s": 48.2,
+      "source": "qwen3.6-35b-a3b",
+      "stance": "SLOW",
+      "diverged": true,
+      "confidence": "medium",
+      "summary": "The actor is executing an automated scan targeting missing paths and sensitive directories at machine speed. While already flagged, throttling would better conserve server resources during this blind enumeration phase.",
+      "intent": "Automated reconnaissance to discover hidden administrative endpoints and configuration files.",
+      "recommendation": "I recommend applying a slow response stance to throttle the rapid requests and reduce backend load while preserving the scan's illusion for further observation."
+    },
+    {
+      "actor": "actor 02",
+      "mode": "recon",
+      "rule_stance": "SLOW",
+      "latency_s": 64.6,
+      "source": "qwen3.6-35b-a3b",
+      "stance": "SLOW",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 02 is executing rapid, automated probes against sensitive administrative and configuration paths, with most requests returning 404 errors due to blind guessing. The sub-100 millisecond pacing between requests strongly indicates a scripted reconnaissance tool rather than human interaction.",
+      "intent": "The actor appears to be mapping the application's attack surface by searching for exposed management interfaces, API endpoints, and version control directories. This pattern aligns with early-stage vulnerability discovery or credential harvesting preparation.",
+      "recommendation": "Consider maintaining the current throttling rule to conserve resources while monitoring for escalation patterns like authentication attempts or payload injection. Should request volume increase or targets shift toward login endpoints, routing to a decoy environment would help capture tool signatures and behavioral fingerprints."
+    },
+    {
+      "actor": "actor 16",
+      "mode": "recon",
+      "rule_stance": "SLOW",
+      "latency_s": 59.0,
+      "source": "qwen3.6-35b-a3b",
+      "stance": "DECOY",
+      "diverged": true,
+      "confidence": "medium",
+      "summary": "The actor is executing an automated path enumeration tool at machine speed to probe for sensitive application endpoints. This blind guessing pattern indicates systematic reconnaissance rather than legitimate browsing.",
+      "intent": "Automated reconnaissance aimed at mapping infrastructure and identifying exposed administrative or configuration interfaces for future exploitation.",
+      "recommendation": "Route this traffic to a decoy environment instead of merely slowing it, as controlled deception will capture scanner signatures and payload patterns without alerting the automated script."
+    }
+  ]
+}

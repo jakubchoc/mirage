@@ -16,8 +16,9 @@ from dataclasses import dataclass
 
 from .cluster import cluster
 from .detector import Verdict, classify
-from .fingerprint import Request
+from .fingerprint import Request, extract_features
 from .ingest import Record, follow
+from .memory import ActorMemory, Recognition
 
 DEFAULT_WINDOW = 10_000
 
@@ -27,6 +28,7 @@ class Detection:
     actor: str
     requests: list[Request]
     verdict: Verdict
+    identity: Recognition | None = None
 
 
 def detect(records: list[Record]) -> list[list[Request]]:
@@ -35,9 +37,10 @@ def detect(records: list[Record]) -> list[list[Request]]:
 
 
 class Engine:
-    def __init__(self, window: int = DEFAULT_WINDOW):
+    def __init__(self, window: int = DEFAULT_WINDOW, memory: ActorMemory | None = None):
         self._records: deque[Record] = deque(maxlen=window)
         self._lock = threading.Lock()
+        self._memory = memory
 
     def add(self, record: Record) -> None:
         with self._lock:
@@ -53,10 +56,15 @@ class Engine:
         sessions = detect(window)
         ordered = sorted(sessions, key=_first_timestamp)
         detections = [
-            Detection(f"actor {index + 1:02d}", requests, classify(requests))
+            Detection(f"actor {index + 1:02d}", requests, classify(requests), self._identify(requests))
             for index, requests in enumerate(ordered)
         ]
         return sorted(detections, key=lambda detection: detection.verdict.score, reverse=True)
+
+    def _identify(self, requests: list[Request]) -> Recognition | None:
+        if self._memory is None:
+            return None
+        return self._memory.identify(extract_features(requests))
 
 
 def _first_timestamp(requests: list[Request]) -> float:

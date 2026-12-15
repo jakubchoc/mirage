@@ -71,6 +71,17 @@ class ActorMemory:
             " last_seen REAL NOT NULL)"
         )
 
+    def identify(self, vector: Vector) -> Recognition | None:
+        """Read-only: who is this, if we already know them? Never mutates.
+
+        Used by the live console, which recomputes on every refresh — learning
+        here would drift centroids and inflate sightings on each read.
+        """
+        match, _ = self._nearest(vector, self._load())
+        if match is None:
+            return None
+        return Recognition(_label(match.row_id), True, 0.0, match.sightings)
+
     def recognize(self, vector: Vector, now: float | None = None) -> Recognition:
         now = time.time() if now is None else now
         known = self._load()

@@ -79,7 +79,7 @@ def _row(detection: Detection) -> str:
     evidence = " · ".join(verdict.evidence) or "no attacker signals"
     return f"""
       <tr>
-        <td class="actor">{html.escape(detection.actor)}</td>
+        <td class="actor">{_actor_cell(detection)}</td>
         <td><span class="badge {state}">{badge}</span></td>
         <td>
           <div class="conf">
@@ -93,6 +93,15 @@ def _row(detection: Detection) -> str:
         <td class="n">{stats['median_gap_ms']:.0f} ms</td>
         <td class="ev">{html.escape(evidence)}</td>
       </tr>"""
+
+
+def _actor_cell(detection: Detection) -> str:
+    """Stable identity when the actor is recognized from memory, else the window label."""
+    identity = detection.identity
+    if identity is None:
+        return html.escape(detection.actor)
+    return (f'{html.escape(identity.actor_id)}'
+            f'<div class="seen">seen {identity.sightings}×</div>')
 
 
 def _session_stats(requests: list[Request]) -> dict[str, float]:
@@ -164,6 +173,8 @@ _PAGE = """<!doctype html>
   tbody tr:last-child td {{ border-bottom:0; }}
   tbody tr:hover {{ background:var(--muted); }}
   .actor {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }}
+  .actor .seen {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:11px;
+                  color:var(--muted-foreground); margin-top:2px; }}
   .badge {{ font-size:11px; font-weight:500; padding:2px 9px; border-radius:999px;
             border:1px solid transparent; white-space:nowrap; }}
   .badge.attacker {{ background:var(--destructive); color:var(--primary-foreground); }}
@@ -186,7 +197,7 @@ _PAGE = """<!doctype html>
   <main>
     <div class="toolbar">
       <h1>Detections</h1>
-      <span class="tag">Live stream → clustered by behavior → classified. No labels, no identity.</span>
+      <span class="tag">Live stream → clustered by behavior → classified → recognized across time.</span>
       <span class="count"><b>{flagged}</b> / {total} flagged</span>
     </div>
     <div class="wrap">

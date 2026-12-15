@@ -27,7 +27,7 @@ from .engine import DEFAULT_WINDOW, Engine
 from .fingerprint import extract_features
 from .ingest import read_all
 from .llm import from_env
-from .memory import ActorMemory
+from .memory import DEFAULT_DB, ActorMemory
 from .mimicry import body_for
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
@@ -76,7 +76,7 @@ def main() -> None:
 
 
 def _watch(args: argparse.Namespace) -> None:
-    engine = Engine(window=args.window)
+    engine = Engine(window=args.window, memory=_known_actors())
     ingest = threading.Thread(
         target=engine.ingest_loop,
         args=(args.logfile,),
@@ -92,7 +92,7 @@ def _watch(args: argparse.Namespace) -> None:
 
 
 def _scan(args: argparse.Namespace) -> None:
-    engine = Engine()
+    engine = Engine(memory=_known_actors())
     for record in read_all(args.logfile):
         engine.add(record)
     detections = engine.detections()
@@ -149,6 +149,11 @@ def _remember(args: argparse.Namespace) -> None:
               f"(nearest {recognition.nearest_distance:.2f})  [{verdict}]")
     memory.close()
     print(f"\n{returning} returning, {len(detections) - returning} new")
+
+
+def _known_actors() -> ActorMemory | None:
+    """Attach the actor store read-only, but only if it has already been built."""
+    return ActorMemory() if DEFAULT_DB.exists() else None
 
 
 def _open_memory(args: argparse.Namespace) -> ActorMemory:

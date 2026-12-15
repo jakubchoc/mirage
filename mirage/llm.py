@@ -22,10 +22,17 @@ from dataclasses import dataclass
 ENV_BASE = "MIRAGE_LLM_BASE"    # e.g. http://localhost:1234/v1
 ENV_MODEL = "MIRAGE_LLM_MODEL"  # e.g. qwen3-8b
 ENV_KEY = "MIRAGE_LLM_KEY"      # optional bearer token
+ENV_MAX_TOKENS = "MIRAGE_LLM_MAX_TOKENS"
+ENV_TEMPERATURE = "MIRAGE_LLM_TEMPERATURE"  # optional; omitted by default
 
 # Generous by design: decoy content is generated out-of-band, never in the request
 # path, and a reasoning model can take over a minute to answer.
 _TIMEOUT_SECONDS = 180
+
+# Required by some OpenAI-compatible backends (Anthropic's endpoint rejects a
+# request without it); generous enough for a reasoning model's preamble plus the
+# short JSON we ask for.
+_DEFAULT_MAX_TOKENS = 4096
 
 
 @dataclass(frozen=True)
@@ -33,19 +40,24 @@ class Llm:
     base_url: str
     model: str
     api_key: str | None = None
+    max_tokens: int = _DEFAULT_MAX_TOKENS
+    temperature: float | None = None
 
     def complete(self, system: str, user: str) -> str | None:
         """Return the model's reply, or None if the backend cannot be reached."""
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "max_tokens": self.max_tokens,
+        }
+        if self.temperature is not None:
+            payload["temperature"] = self.temperature
         request = urllib.request.Request(
             f"{self.base_url.rstrip('/')}/chat/completions",
-            data=json.dumps({
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                "temperature": 0.8,
-            }).encode(),
+            data=json.dumps(payload).encode(),
             headers=self._headers(),
             method="POST",
         )
@@ -69,4 +81,7 @@ def from_env() -> Llm | None:
     model = os.environ.get(ENV_MODEL)
     if not base_url or not model:
         return None
-    return Llm(base_url, model, os.environ.get(ENV_KEY))
+    max_tokens = int(os.environ.get(ENV_MAX_TOKENS) or _DEFAULT_MAX_TOKENS)
+    temperature = os.environ.get(ENV_TEMPERATURE)
+    return Llm(base_url, model, os.environ.get(ENV_KEY), max_tokens,
+               float(temperature) if temperature else None)

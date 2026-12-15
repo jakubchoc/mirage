@@ -127,7 +127,7 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
         return f'<tbody class="incident">{head}</tbody>'
     detail = f"""
       <tr class="detail" id="detail-{index}"><td colspan="{_COLUMNS}">
-        {_analyst(assessment)}
+        {_analyst(assessment, incident.response.label if incident.response else None)}
         <div class="story">{_story(incident)}</div>
         <div class="section"><div class="section-title">Why flagged</div>{_evidence(verdict)}</div>
         <div class="section"><div class="section-title">What the decoy revealed</div>{_intel(incident)}</div>
@@ -135,7 +135,7 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
     return f'<tbody class="incident">{head}{detail}</tbody>'
 
 
-def _analyst(assessment: Assessment | None) -> str:
+def _analyst(assessment: Assessment | None, taken: str | None) -> str:
     if assessment is None:
         return ('<div class="analyst pending"><div class="section-title">Analyst</div>'
                 '<p class="muted">Assessing…</p></div>')
@@ -143,12 +143,22 @@ def _analyst(assessment: Assessment | None) -> str:
     return f"""
       <div class="analyst">
         <div class="analyst-head"><span class="section-title">Analyst</span>
+          {_stance_suggestion(assessment.stance, taken)}
           <span class="conf-chip {html.escape(assessment.confidence)}">{html.escape(assessment.confidence)} confidence</span>
           <span class="by">{source}</span></div>
         <p class="assess">{html.escape(assessment.summary)}</p>
         <p class="assess"><span class="k">Intent</span> {html.escape(assessment.intent)}</p>
         <p class="assess rec"><span class="k">Recommends</span> {html.escape(assessment.recommendation)}</p>
       </div>"""
+
+
+def _stance_suggestion(suggested: str, taken: str | None) -> str:
+    if not suggested:
+        return ""
+    if taken and suggested != taken:
+        return (f'<span class="suggests diverge" title="the analyst would act differently from the rule">'
+                f'rule {html.escape(taken)} → suggests {html.escape(suggested)}</span>')
+    return f'<span class="suggests">suggests {html.escape(suggested)}</span>'
 
 
 def _response_badge(incident: Incident) -> str:
@@ -350,6 +360,10 @@ _PAGE = """<!doctype html>
                 color:var(--muted-foreground); }}
   .conf-chip.high {{ border-color:var(--destructive); color:var(--destructive); }}
   .conf-chip.medium {{ border-color:var(--warn); color:var(--warn); }}
+  .suggests {{ font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:0.03em;
+               padding:1px 8px; border-radius:999px; border:1px solid var(--border);
+               color:var(--muted-foreground); }}
+  .suggests.diverge {{ color:var(--decoy); border-color:color-mix(in oklch, var(--decoy) 45%, var(--border)); }}
   .analyst-head .by {{ margin-left:auto; font-size:11px; color:var(--muted-foreground); }}
   p.assess {{ margin:5px 0; font-size:13px; }}
   p.assess .k {{ font-weight:600; margin-right:4px; }}

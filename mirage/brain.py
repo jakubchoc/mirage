@@ -39,9 +39,13 @@ _SYSTEM = (
     "operator. Rules: reason only from the facts given; never invent details; mark "
     "uncertainty honestly; an IP address is a lead, never a confirmed identity; you "
     "are advisory, so recommend, never command; never suggest anything that runs "
-    "code on the attacker's machine. Reply with ONLY a JSON object with keys "
-    '"summary", "intent", "recommendation", "confidence" (one of low/medium/high). '
-    "Each value is one or two plain sentences."
+    "code on the attacker's machine. Also choose the response you would take, from: "
+    "observe (watch only), warn (alert the operator), slow (tarpit his requests), "
+    "decoy (route him to a decoy and collect). It may agree with the one already "
+    "taken or differ — justify a difference in the recommendation. Reply with ONLY a "
+    'JSON object with keys "summary", "intent", "recommendation", "stance" (one of '
+    'observe/warn/slow/decoy), "confidence" (one of low/medium/high). Each text '
+    "value is one or two plain sentences."
 )
 
 
@@ -51,6 +55,7 @@ class Assessment:
     intent: str
     recommendation: str
     confidence: str
+    stance: str  # the response the analyst would take (a Stance name), advisory
     source: str  # the model id that wrote it, or "heuristic"
 
 
@@ -99,6 +104,7 @@ def _ask(incident: Incident, llm: Llm) -> Assessment | None:
         intent=fields["intent"],
         recommendation=fields["recommendation"],
         confidence=_confidence_word(fields.get("confidence", "")),
+        stance=_stance_word(fields.get("stance", ""), _taken_stance(incident)),
         source=llm.model,
     )
 
@@ -115,7 +121,7 @@ def _facts(incident: Incident) -> str:
     if detection.identity is not None:
         lines.append(f"memory: seen before, {detection.identity.sightings} sightings")
     if response is not None:
-        lines.append(f"response taken: {response.label} — {response.reason}")
+        lines.append(f"response already taken by the rule: {response.label} — {response.reason}")
         if response.decoy is not None:
             lines.append(f"decoy planted at {response.decoy.path}")
     for touch in incident.touches:
@@ -133,16 +139,17 @@ def _heuristic(incident: Incident) -> Assessment:
             intent="Likely a legitimate user or benign crawler.",
             recommendation="No action. Keep observing.",
             confidence="low",
+            stance=_taken_stance(incident),
             source="heuristic",
         )
     lead = verdict.evidence[0] if verdict.evidence else "automated hostile behavior"
     origin = incident.revealed_origin
-    recommendation = _heuristic_recommendation(response, origin)
     return Assessment(
         summary=f"Automated {verdict.mode} activity over {len(detection.requests)} requests — {lead}.",
         intent=_heuristic_intent(verdict.mode),
-        recommendation=recommendation,
+        recommendation=_heuristic_recommendation(response, origin),
         confidence=_heuristic_confidence(verdict.score, origin is not None),
+        stance=_taken_stance(incident),
         source="heuristic",
     )
 
@@ -177,6 +184,17 @@ def _heuristic_confidence(score: float, unmasked: bool) -> str:
 def _confidence_word(value: str) -> str:
     value = str(value).strip().lower()
     return value if value in ("low", "medium", "high") else "medium"
+
+
+_STANCE_NAMES = {stance.name.lower(): stance.name for stance in Stance}
+
+
+def _stance_word(value: str, default: str) -> str:
+    return _STANCE_NAMES.get(str(value).strip().lower(), default)
+
+
+def _taken_stance(incident: Incident) -> str:
+    return incident.response.label if incident.response is not None else Stance.WARN.name
 
 
 def _parse(reply: str | None) -> dict | None:

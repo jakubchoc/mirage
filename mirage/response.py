@@ -23,11 +23,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import TYPE_CHECKING
 
 from .appmodel import AppModel
 from .decoy import Decoy, mint
 from .detector import Verdict
-from .engine import Detection
+
+if TYPE_CHECKING:
+    from .engine import Detection
 
 SUSTAINED_SCORE = 0.65
 COMMITTED_SCORE = 0.80

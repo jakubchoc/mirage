@@ -28,7 +28,7 @@ def _make_handler(engine: Engine) -> type[BaseHTTPRequestHandler]:
             if self.path.split("?", 1)[0] not in ("/", "/index.html"):
                 self.send_error(404)
                 return
-            body = render(engine.detections(), refresh_seconds=REFRESH_SECONDS).encode("utf-8")
+            body = render(engine.incidents(), refresh_seconds=REFRESH_SECONDS).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

@@ -1,10 +1,12 @@
-"""Render current detections as a small HTML console — the defender's live view.
+"""Render current incidents as a small HTML console — the defender's live view.
 
 Laid out like ARTEX's console: a left sidebar with grouped, icon-led navigation
-(detections now; app model, models and settings later) and a main area with one
-table row per candidate actor the engine recovered from the stream — verdict,
-confidence, mode, a few behavioral stats, and the evidence behind the call. The
-"and here is why" is the point — a defender explains, a block list does not.
+and a main area with one table row per candidate actor the engine recovered from
+the stream — verdict, confidence, mode, the graded response we took, and a few
+behavioral stats. Each flagged actor's row expands to the whole story: why we
+flagged him, that we warned, slowed and lured him, and what the decoy then
+revealed about his real origin. The "and here is why" is the point — a defender
+explains, a block list does not.
 
 Theme tokens, grouped sidebar, Lucide icons and the shadcn table are matched to
 ARTEX so the two consoles read as red/blue siblings. Self-contained: no icon
@@ -14,13 +16,15 @@ from __future__ import annotations
 
 import html
 import statistics
+import time
 
-from .engine import Detection
 from .fingerprint import SENSITIVE_PATH, Request
+from .incident import Incident
+from .response import Stance
+from .tripwire import Touch
 
-# Grouped sidebar, mirroring ARTEX's structure. Only detections is wired; the
-# rest are honest placeholders for where the app profile, LLM models and
-# settings will live. Icon names are the Lucide set ARTEX uses.
+_COLUMNS = 9
+
 _NAV = (
     ("Defense", (("Detections", "shield-alert", True), ("App model", "globe", False))),
     ("System", (("Models", "brain", False), ("Settings", "settings-2", False))),
@@ -42,14 +46,17 @@ _ICONS = {
              '<path d="M6 18a4 4 0 0 1-1.967-.516"/><path d="M19.967 17.484A4 4 0 0 1 18 18"/>',
     "settings-2": '<path d="M20 7h-9"/><path d="M14 17H5"/>'
                   '<circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
+    "chevron": '<path d="m9 18 6-6-6-6"/>',
 }
 
+_STANCE_CLASS = {Stance.WARN: "warn", Stance.SLOW: "slow", Stance.DECOY: "decoy"}
 
-def render(detections: list[Detection], refresh_seconds: int = 0) -> str:
-    flagged = sum(detection.verdict.is_attacker for detection in detections)
-    rows = "".join(_row(detection) for detection in detections) or _empty()
+
+def render(incidents: list[Incident], refresh_seconds: int = 0) -> str:
+    flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
+    rows = "".join(_incident(incident, index) for index, incident in enumerate(incidents)) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
-    return _PAGE.format(refresh=refresh, nav=_nav(), flagged=flagged, total=len(detections), rows=rows)
+    return _PAGE.format(refresh=refresh, nav=_nav(), flagged=flagged, total=len(incidents), rows=rows)
 
 
 def _nav() -> str:
@@ -70,17 +77,18 @@ def _icon(name: str) -> str:
             f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{_ICONS[name]}</svg>')
 
 
-def _row(detection: Detection) -> str:
+def _incident(incident: Incident, index: int) -> str:
+    detection = incident.detection
     verdict = detection.verdict
     stats = _session_stats(detection.requests)
     state = "attacker" if verdict.is_attacker else "clean"
-    badge = "ATTACKER" if verdict.is_attacker else "CLEAN"
     mode = verdict.mode if verdict.is_attacker else "—"
-    evidence = " · ".join(verdict.evidence) or "no attacker signals"
-    return f"""
-      <tr>
+    expandable = verdict.is_attacker
+    head = f"""
+      <tr class="head"{f' onclick="toggle({index})"' if expandable else ''}>
+        <td class="caret">{_icon('chevron') if expandable else ''}</td>
         <td class="actor">{_actor_cell(detection)}</td>
-        <td><span class="badge {state}">{badge}</span></td>
+        <td><span class="badge {state}">{'ATTACKER' if verdict.is_attacker else 'CLEAN'}</span></td>
         <td>
           <div class="conf">
             <span class="bar"><span class="fill" style="width:{min(verdict.score, 1) * 100:.0f}%"></span></span>
@@ -88,15 +96,82 @@ def _row(detection: Detection) -> str:
           </div>
         </td>
         <td class="mode">{html.escape(mode)}</td>
+        <td>{_response_badge(incident)}</td>
         <td class="n">{stats['requests']:.0f}</td>
         <td class="n">{stats['not_found_pct']:.0f}%</td>
         <td class="n">{stats['median_gap_ms']:.0f} ms</td>
-        <td class="ev">{html.escape(evidence)}</td>
       </tr>"""
+    if not expandable:
+        return f'<tbody class="incident">{head}</tbody>'
+    detail = f"""
+      <tr class="detail" id="detail-{index}"><td colspan="{_COLUMNS}">
+        <div class="story">{_story(incident)}</div>
+        <div class="section"><div class="section-title">Why flagged</div>{_evidence(verdict)}</div>
+        <div class="section"><div class="section-title">What the decoy revealed</div>{_intel(incident)}</div>
+      </td></tr>"""
+    return f'<tbody class="incident">{head}{detail}</tbody>'
 
 
-def _actor_cell(detection: Detection) -> str:
-    """Stable identity when the actor is recognized from memory, else the window label."""
+def _response_badge(incident: Incident) -> str:
+    response = incident.response
+    if response is None or response.stance is Stance.OBSERVE:
+        return '<span class="resp none">—</span>'
+    return f'<span class="resp {_STANCE_CLASS[response.stance]}">{response.label}</span>'
+
+
+def _story(incident: Incident) -> str:
+    response = incident.response
+    if response is None:
+        return ""
+    steps = [_step("warn", "Operator warned",
+                   f"flagged as {incident.detection.verdict.mode} attacker — the attacker sees no change")]
+    if response.stance >= Stance.SLOW:
+        steps.append(_step("slow", "Slowed down",
+                           f"our responses delayed to {response.delay_seconds:.0f}s, burning his time"))
+    if response.stance is Stance.DECOY and response.decoy is not None:
+        steps.append(_step("decoy", "Decoy planted",
+                           f"routed to <code>{html.escape(response.decoy.path)}</code>, "
+                           f"tagged <code>{html.escape(response.decoy.token)}</code>"))
+    return "".join(steps)
+
+
+def _step(kind: str, title: str, detail: str) -> str:
+    return (f'<div class="step {kind}"><span class="dot"></span>'
+            f'<span class="step-title">{html.escape(title)}</span>'
+            f'<span class="step-detail">{detail}</span></div>')
+
+
+def _evidence(verdict) -> str:
+    items = "".join(f"<li>{html.escape(reason)}</li>" for reason in verdict.evidence)
+    return f"<ul class='evidence'>{items}</ul>" if items else "<p class='muted'>no attacker signals</p>"
+
+
+def _intel(incident: Incident) -> str:
+    if not incident.touches:
+        return ("<p class='muted'>Bait is planted. His real origin appears here the moment "
+                "he uses the decoy's credentials or opens its link.</p>")
+    lead = "He bit — the decoy handed us this:"
+    rows = "".join(_touch_row(touch) for touch in incident.touches)
+    return (f"<p class='bit'>{lead}</p>"
+            f"<table class='intel'><thead><tr>"
+            f"<th>Signal</th><th>Source IP</th><th>User-Agent</th><th>When (UTC)</th>"
+            f"</tr></thead><tbody>{rows}</tbody></table>")
+
+
+def _touch_row(touch: Touch) -> str:
+    gold = " gold" if touch.is_real_origin else ""
+    label = "Credential reuse — real origin" if touch.is_real_origin else "Decoy fetched — session IP"
+    return (f"<tr class='t{gold}'><td>{html.escape(label)}</td>"
+            f"<td class='mono'>{html.escape(touch.source_ip or '—')}</td>"
+            f"<td class='mono ua'>{html.escape(touch.user_agent or '—')}</td>"
+            f"<td class='mono'>{_clock(touch.ts)}</td></tr>")
+
+
+def _clock(ts: float) -> str:
+    return time.strftime("%H:%M:%S", time.gmtime(ts)) if ts else "—"
+
+
+def _actor_cell(detection) -> str:
     identity = detection.identity
     if identity is None:
         return html.escape(detection.actor)
@@ -110,16 +185,13 @@ def _session_stats(requests: list[Request]) -> dict[str, float]:
     gaps = [later - earlier for earlier, later in zip(moments, moments[1:])]
     return {
         "requests": len(requests),
-        "distinct_paths": len(set(paths)),
-        "span_s": (moments[-1] - moments[0]) if len(moments) > 1 else 0.0,
         "not_found_pct": 100 * sum(request.status == 404 for request in requests) / len(requests),
-        "sensitive_pct": 100 * sum(bool(SENSITIVE_PATH.search(path)) for path in paths) / len(paths),
         "median_gap_ms": (statistics.median(gaps) * 1000) if gaps else 0.0,
     }
 
 
 def _empty() -> str:
-    return '<tr><td colspan="8" class="empty">No traffic yet. Waiting for the stream…</td></tr>'
+    return f'<tr><td colspan="{_COLUMNS}" class="empty">No traffic yet. Waiting for the stream…</td></tr>'
 
 
 _PAGE = """<!doctype html>
@@ -132,6 +204,7 @@ _PAGE = """<!doctype html>
     --muted: oklch(0.97 0 0); --muted-foreground: oklch(0.556 0 0);
     --border: oklch(0.922 0 0); --primary: oklch(0.205 0 0);
     --primary-foreground: oklch(0.985 0 0); --destructive: oklch(0.577 0.245 27.325);
+    --warn: oklch(0.72 0.17 65); --slow: oklch(0.6 0.13 240); --decoy: oklch(0.55 0.22 300);
     --accent: oklch(0.97 0 0); --sidebar: oklch(0.985 0 0); --radius: 0.625rem;
   }}
   * {{ box-sizing:border-box; }}
@@ -168,10 +241,14 @@ _PAGE = """<!doctype html>
   thead th {{ height:40px; padding:0 14px; text-align:left; font-weight:500; font-size:12px;
               color:var(--muted-foreground); white-space:nowrap; border-bottom:1px solid var(--border); }}
   thead th.r {{ text-align:right; }}
-  tbody td {{ padding:11px 14px; border-bottom:1px solid var(--border); vertical-align:middle;
-              white-space:nowrap; }}
-  tbody tr:last-child td {{ border-bottom:0; }}
-  tbody tr:hover {{ background:var(--muted); }}
+  tbody.incident {{ border-bottom:1px solid var(--border); }}
+  tbody.incident:last-child {{ border-bottom:0; }}
+  tr.head td {{ padding:11px 14px; vertical-align:middle; white-space:nowrap; }}
+  tr.head[onclick] {{ cursor:pointer; }}
+  tr.head[onclick]:hover {{ background:var(--muted); }}
+  td.caret {{ width:28px; color:var(--muted-foreground); }}
+  td.caret .ico {{ width:15px; height:15px; transition:transform .12s ease; }}
+  tbody.incident.open td.caret .ico {{ transform:rotate(90deg); }}
   .actor {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }}
   .actor .seen {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:11px;
                   color:var(--muted-foreground); margin-top:2px; }}
@@ -185,31 +262,71 @@ _PAGE = """<!doctype html>
   .conf .num {{ font-variant-numeric:tabular-nums; font-size:12px; color:var(--muted-foreground); }}
   .mode {{ color:var(--muted-foreground); font-size:13px; }}
   td.n {{ text-align:right; font-variant-numeric:tabular-nums; font-size:13px; }}
-  td.ev {{ white-space:normal; color:var(--muted-foreground); font-size:12px; max-width:420px; }}
+  .resp {{ font-size:11px; font-weight:600; letter-spacing:0.03em; padding:2px 9px; border-radius:999px;
+           color:var(--primary-foreground); }}
+  .resp.none {{ background:none; color:var(--muted-foreground); font-weight:400; padding:0; }}
+  .resp.warn {{ background:var(--warn); }}
+  .resp.slow {{ background:var(--slow); }}
+  .resp.decoy {{ background:var(--decoy); }}
+
+  tr.detail {{ display:none; }}
+  tbody.incident.open tr.detail {{ display:table-row; }}
+  tr.detail > td {{ padding:4px 24px 20px 42px; background:var(--muted); }}
+  .story {{ display:flex; flex-direction:column; gap:0; margin:8px 0 18px; }}
+  .step {{ display:flex; align-items:baseline; gap:10px; padding:7px 0 7px 16px; position:relative;
+           border-left:2px solid var(--border); }}
+  .step .dot {{ position:absolute; left:-5px; top:11px; width:8px; height:8px; border-radius:999px; }}
+  .step.warn .dot {{ background:var(--warn); }}
+  .step.slow .dot {{ background:var(--slow); }}
+  .step.decoy .dot {{ background:var(--decoy); }}
+  .step-title {{ font-weight:600; font-size:13px; white-space:nowrap; }}
+  .step-detail {{ color:var(--muted-foreground); font-size:13px; }}
+  .step code {{ font-family:ui-monospace,Menlo,monospace; font-size:12px; background:var(--background);
+                border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--foreground); }}
+  .section {{ margin-top:16px; }}
+  .section-title {{ font-size:11px; text-transform:uppercase; letter-spacing:0.04em; font-weight:600;
+                    color:var(--muted-foreground); margin-bottom:8px; }}
+  ul.evidence {{ margin:0; padding-left:18px; color:var(--foreground); font-size:13px; }}
+  ul.evidence li {{ margin:3px 0; }}
+  .muted {{ color:var(--muted-foreground); font-size:13px; margin:0; }}
+  .bit {{ font-weight:600; font-size:13px; margin:0 0 10px; }}
+  table.intel {{ width:auto; min-width:min(640px,100%); border:1px solid var(--border);
+                 border-radius:8px; overflow:hidden; }}
+  table.intel th {{ height:34px; padding:0 12px; background:var(--background); }}
+  table.intel td {{ padding:8px 12px; border-top:1px solid var(--border); font-size:12px; white-space:nowrap; }}
+  table.intel tr.gold td {{ background:color-mix(in oklch, var(--decoy) 12%, var(--background)); }}
+  table.intel tr.gold td:first-child {{ font-weight:600; color:var(--decoy); }}
+  .mono {{ font-family:ui-monospace,Menlo,monospace; }}
+  .ua {{ max-width:260px; overflow:hidden; text-overflow:ellipsis; }}
   td.empty {{ padding:24px 14px; color:var(--muted-foreground); text-align:center; }}
 </style></head>
 <body>
   <aside>
     <div class="brand">MIRAGE</div>
     {nav}
-    <div class="foot">localhost · pillar 1</div>
+    <div class="foot">localhost · pillar 1 + 2</div>
   </aside>
   <main>
     <div class="toolbar">
       <h1>Detections</h1>
-      <span class="tag">Live stream → clustered by behavior → classified → recognized across time.</span>
+      <span class="tag">Behavior → verdict → graded response → what the decoy revealed.</span>
       <span class="count"><b>{flagged}</b> / {total} flagged</span>
     </div>
     <div class="wrap">
       <div class="panel">
         <table>
           <thead><tr>
-            <th>Actor</th><th>Verdict</th><th>Confidence</th><th>Mode</th>
-            <th class="r">Req</th><th class="r">404%</th><th class="r">Gap</th><th>Evidence</th>
+            <th></th><th>Actor</th><th>Verdict</th><th>Confidence</th><th>Mode</th><th>Response</th>
+            <th class="r">Req</th><th class="r">404%</th><th class="r">Gap</th>
           </tr></thead>
-          <tbody>{rows}</tbody>
+          {rows}
         </table>
       </div>
     </div>
   </main>
+  <script>
+    function toggle(i) {{
+      document.getElementById('detail-' + i).parentElement.classList.toggle('open');
+    }}
+  </script>
 </body></html>"""

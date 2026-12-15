@@ -34,6 +34,7 @@ from .mimicry import body_for
 from .response import Responder, Stance
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
+from .tripwire import Tripwire
 
 
 def main() -> None:
@@ -84,7 +85,8 @@ def main() -> None:
 
 
 def _watch(args: argparse.Namespace) -> None:
-    engine = Engine(window=args.window, memory=_known_actors())
+    engine = Engine(window=args.window, memory=_known_actors(),
+                    responder=_responder(_safe_read(args.logfile)), tripwire=Tripwire())
     ingest = threading.Thread(
         target=engine.ingest_loop,
         args=(args.logfile,),
@@ -100,14 +102,15 @@ def _watch(args: argparse.Namespace) -> None:
 
 
 def _scan(args: argparse.Namespace) -> None:
-    engine = Engine(memory=_known_actors())
-    for record in read_all(args.logfile):
+    records = read_all(args.logfile)
+    engine = Engine(memory=_known_actors(), responder=_responder(records), tripwire=Tripwire())
+    for record in records:
         engine.add(record)
-    detections = engine.detections()
+    incidents = engine.incidents()
     with open(args.output, "w", encoding="utf-8") as handle:
-        handle.write(render(detections))
-    flagged = sum(detection.verdict.is_attacker for detection in detections)
-    print(f"wrote {args.output}: {len(detections)} actors discovered, {flagged} flagged attacker")
+        handle.write(render(incidents))
+    flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
+    print(f"wrote {args.output}: {len(incidents)} actors discovered, {flagged} flagged attacker")
 
 
 def _learn(args: argparse.Namespace) -> None:
@@ -177,6 +180,19 @@ def _respond(args: argparse.Namespace) -> None:
             print(f"               -> decoy {response.decoy.path}  (token {response.decoy.token})")
         elif response.delay_seconds:
             print(f"               -> responses delayed to {response.delay_seconds:.0f}s")
+
+
+def _responder(records: list) -> Responder:
+    """A responder primed to mint decoys that fit the app in these records."""
+    return Responder(app=learn(records), secret=load_or_create())
+
+
+def _safe_read(path: str) -> list:
+    """Read the log if it exists yet; watch may start before the first line."""
+    try:
+        return read_all(path)
+    except FileNotFoundError:
+        return []
 
 
 def _known_actors() -> ActorMemory | None:

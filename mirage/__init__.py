@@ -18,6 +18,7 @@ from .decoy import Decoy, mint
 from .detector import Verdict, classify
 from .engine import Detection, Engine, detect
 from .fingerprint import Request
+from .incident import Incident
 from .llm import Llm, from_env
 from .memory import ActorMemory, Recognition
 from .mimicry import body_for
@@ -29,5 +30,5 @@ __all__ = [
     "Request", "Verdict", "classify", "Engine", "Detection", "detect",
     "AppModel", "learn", "Decoy", "mint", "load_or_create",
     "Llm", "from_env", "body_for", "Tripwire", "Touch",
-    "ActorMemory", "Recognition", "Responder", "Response", "Stance",
+    "ActorMemory", "Recognition", "Responder", "Response", "Stance", "Incident",
 ]

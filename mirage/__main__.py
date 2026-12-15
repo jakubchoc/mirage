@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import argparse
 import threading
+import time
 
 from .appmodel import learn
+from .brain import Analyst
 from .dashboard import render
 from .decoy import mint
 from .engine import DEFAULT_WINDOW, Engine
@@ -99,16 +101,17 @@ def main() -> None:
 def _watch(args: argparse.Namespace) -> None:
     engine = Engine(window=args.window, memory=_known_actors(),
                     responder=_responder(_safe_read(args.logfile)), tripwire=Tripwire())
-    ingest = threading.Thread(
+    threading.Thread(
         target=engine.ingest_loop,
         args=(args.logfile,),
         kwargs={"from_start": not args.no_replay},
         daemon=True,
-    )
-    ingest.start()
+    ).start()
+    analyst = Analyst(from_env())
+    threading.Thread(target=_warm, args=(engine, analyst), daemon=True).start()
     print(f"MIRAGE watching {args.logfile} — console at http://{args.host}:{args.port}")
     try:
-        serve(engine, host=args.host, port=args.port)
+        serve(engine, host=args.host, port=args.port, analyst=analyst)
     except KeyboardInterrupt:
         pass
 
@@ -119,8 +122,11 @@ def _scan(args: argparse.Namespace) -> None:
     for record in records:
         engine.add(record)
     incidents = engine.incidents()
+    analyst = Analyst(from_env())
+    assessments = {incident.detection.actor: analyst.assess(incident)
+                   for incident in incidents if incident.detection.verdict.is_attacker}
     with open(args.output, "w", encoding="utf-8") as handle:
-        handle.write(render(incidents))
+        handle.write(render(incidents, assessments=assessments))
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     print(f"wrote {args.output}: {len(incidents)} actors discovered, {flagged} flagged attacker")
 
@@ -223,15 +229,26 @@ def _trap(args: argparse.Namespace) -> None:
         trap.arm(decoy, body_for(responder.app, decoy, llm))
 
     threading.Thread(target=serve_trap, args=(trap, args.host, args.trap_port), daemon=True).start()
+    analyst = Analyst(llm)
+    threading.Thread(target=_warm, args=(engine, analyst), daemon=True).start()
     print(f"MIRAGE trap — console http://{args.host}:{args.port}  decoy surface http://{args.host}:{args.trap_port}")
     print(f"{len(decoys)} decoys armed. Trip one to see it land in the console:")
     for decoy in decoys:
         print(f"  curl http://{args.host}:{args.trap_port}{decoy.path}")
         print(f"  curl -H 'Host: {decoy.token}.decoy.invalid' http://{args.host}:{args.trap_port}/internal")
     try:
-        serve(engine, host=args.host, port=args.port)
+        serve(engine, host=args.host, port=args.port, analyst=analyst)
     except KeyboardInterrupt:
         pass
+
+
+def _warm(engine: Engine, analyst: Analyst, interval: float = 5.0) -> None:
+    """Keep the analyst cache warm out-of-band, so the console never waits on the LLM."""
+    while True:
+        for incident in engine.incidents():
+            if incident.detection.verdict.is_attacker:
+                analyst.assess(incident)
+        time.sleep(interval)
 
 
 def _known_actors() -> ActorMemory | None:

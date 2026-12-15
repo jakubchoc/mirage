@@ -23,7 +23,12 @@ deterministic otherwise. `tripwire.py` catches a touch on a decoy as a
 zero-false-positive, attribution-tiered signal. `response.py` turns a verdict
 into a graded directive — warn the operator, slow the attacker, route him to a
 decoy — every rung an act of our own server, never anything on the attacker's
-machine. The autonomous brain (pillar 3) builds on this seam.
+machine. `trap.py` serves the decoy surface and catches a real bite. The
+autonomous brain (pillar 3) has begun: `brain.py` is the defensive analyst —
+given an assembled incident it writes a grounded, advisory assessment (what the
+actor is doing, its intent, a recommended move), LLM-written when configured and
+a deterministic heuristic otherwise, cached per actor and computed out-of-band so
+it is never in the request path.
 
 ## Running the experiments
 They run in **Kali (WSL) on localhost**, so every actor shares IP 127.0.0.1 and

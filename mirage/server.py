@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .brain import Analyst
 from .dashboard import render
 from .engine import Engine
 
@@ -17,18 +18,21 @@ DEFAULT_PORT = 8600
 REFRESH_SECONDS = 3
 
 
-def serve(engine: Engine, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
-    handler = _make_handler(engine)
+def serve(engine: Engine, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
+          analyst: Analyst | None = None) -> None:
+    handler = _make_handler(engine, analyst)
     ThreadingHTTPServer((host, port), handler).serve_forever()
 
 
-def _make_handler(engine: Engine) -> type[BaseHTTPRequestHandler]:
+def _make_handler(engine: Engine, analyst: Analyst | None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             if self.path.split("?", 1)[0] not in ("/", "/index.html"):
                 self.send_error(404)
                 return
-            body = render(engine.incidents(), refresh_seconds=REFRESH_SECONDS).encode("utf-8")
+            incidents = engine.incidents()
+            assessments = _assessments(incidents, analyst)
+            body = render(incidents, refresh_seconds=REFRESH_SECONDS, assessments=assessments).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -39,3 +43,15 @@ def _make_handler(engine: Engine) -> type[BaseHTTPRequestHandler]:
             pass
 
     return Handler
+
+
+def _assessments(incidents, analyst: Analyst | None) -> dict | None:
+    """Read already-cached assessments only — the render thread never blocks on the LLM."""
+    if analyst is None:
+        return None
+    cached = {}
+    for incident in incidents:
+        assessment = analyst.cached(incident)
+        if assessment is not None:
+            cached[incident.detection.actor] = assessment
+    return cached

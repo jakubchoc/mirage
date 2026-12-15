@@ -17,11 +17,15 @@ from __future__ import annotations
 import html
 import statistics
 import time
+from typing import TYPE_CHECKING
 
 from .fingerprint import SENSITIVE_PATH, Request
 from .incident import Incident
 from .response import Stance
 from .tripwire import Touch
+
+if TYPE_CHECKING:
+    from .brain import Assessment
 
 _COLUMNS = 9
 
@@ -52,9 +56,14 @@ _ICONS = {
 _STANCE_CLASS = {Stance.WARN: "warn", Stance.SLOW: "slow", Stance.DECOY: "decoy"}
 
 
-def render(incidents: list[Incident], refresh_seconds: int = 0) -> str:
+def render(incidents: list[Incident], refresh_seconds: int = 0,
+           assessments: dict[str, Assessment] | None = None) -> str:
+    assessments = assessments or {}
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
-    rows = "".join(_incident(incident, index) for index, incident in enumerate(incidents)) or _empty()
+    rows = "".join(
+        _incident(incident, index, assessments.get(incident.detection.actor))
+        for index, incident in enumerate(incidents)
+    ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
     return _PAGE.format(refresh=refresh, nav=_nav(), flagged=flagged, total=len(incidents), rows=rows)
 
@@ -77,7 +86,7 @@ def _icon(name: str) -> str:
             f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{_ICONS[name]}</svg>')
 
 
-def _incident(incident: Incident, index: int) -> str:
+def _incident(incident: Incident, index: int, assessment: Assessment | None) -> str:
     detection = incident.detection
     verdict = detection.verdict
     stats = _session_stats(detection.requests)
@@ -105,11 +114,28 @@ def _incident(incident: Incident, index: int) -> str:
         return f'<tbody class="incident">{head}</tbody>'
     detail = f"""
       <tr class="detail" id="detail-{index}"><td colspan="{_COLUMNS}">
+        {_analyst(assessment)}
         <div class="story">{_story(incident)}</div>
         <div class="section"><div class="section-title">Why flagged</div>{_evidence(verdict)}</div>
         <div class="section"><div class="section-title">What the decoy revealed</div>{_intel(incident)}</div>
       </td></tr>"""
     return f'<tbody class="incident">{head}{detail}</tbody>'
+
+
+def _analyst(assessment: Assessment | None) -> str:
+    if assessment is None:
+        return ('<div class="analyst pending"><div class="section-title">Analyst</div>'
+                '<p class="muted">Assessing…</p></div>')
+    source = "Claude" if "claude" in assessment.source.lower() else html.escape(assessment.source)
+    return f"""
+      <div class="analyst">
+        <div class="analyst-head"><span class="section-title">Analyst</span>
+          <span class="conf-chip {html.escape(assessment.confidence)}">{html.escape(assessment.confidence)} confidence</span>
+          <span class="by">{source}</span></div>
+        <p class="assess">{html.escape(assessment.summary)}</p>
+        <p class="assess"><span class="k">Intent</span> {html.escape(assessment.intent)}</p>
+        <p class="assess rec"><span class="k">Recommends</span> {html.escape(assessment.recommendation)}</p>
+      </div>"""
 
 
 def _response_badge(incident: Incident) -> str:
@@ -298,18 +324,33 @@ _PAGE = """<!doctype html>
   table.intel tr.gold td:first-child {{ font-weight:600; color:var(--decoy); }}
   .mono {{ font-family:ui-monospace,Menlo,monospace; }}
   .ua {{ max-width:260px; overflow:hidden; text-overflow:ellipsis; }}
+
+  .analyst {{ background:var(--background); border:1px solid var(--border); border-radius:8px;
+              padding:12px 14px; margin:12px 0 4px; }}
+  .analyst-head {{ display:flex; align-items:center; gap:10px; margin-bottom:8px; }}
+  .analyst-head .section-title {{ margin:0; }}
+  .conf-chip {{ font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:0.03em;
+                padding:1px 8px; border-radius:999px; border:1px solid var(--border);
+                color:var(--muted-foreground); }}
+  .conf-chip.high {{ border-color:var(--destructive); color:var(--destructive); }}
+  .conf-chip.medium {{ border-color:var(--warn); color:var(--warn); }}
+  .analyst-head .by {{ margin-left:auto; font-size:11px; color:var(--muted-foreground); }}
+  p.assess {{ margin:5px 0; font-size:13px; }}
+  p.assess .k {{ font-weight:600; margin-right:4px; }}
+  p.assess.rec {{ color:var(--foreground); }}
+  .analyst.pending p {{ margin:0; }}
   td.empty {{ padding:24px 14px; color:var(--muted-foreground); text-align:center; }}
 </style></head>
 <body>
   <aside>
     <div class="brand">MIRAGE</div>
     {nav}
-    <div class="foot">localhost · pillar 1 + 2</div>
+    <div class="foot">localhost · pillars 1–3</div>
   </aside>
   <main>
     <div class="toolbar">
       <h1>Detections</h1>
-      <span class="tag">Behavior → verdict → graded response → what the decoy revealed.</span>
+      <span class="tag">Behavior → verdict → graded response → decoy intel → analyst.</span>
       <span class="count"><b>{flagged}</b> / {total} flagged</span>
     </div>
     <div class="wrap">

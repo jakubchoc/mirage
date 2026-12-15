@@ -1,0 +1,58 @@
+{
+  "label": "qwen-local",
+  "model": "qwen3.6-35b-a3b",
+  "rows": [
+    {
+      "actor": "actor 11",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 50.4,
+      "source": "qwen3.6-35b-a3b",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "high",
+      "summary": "Actor 11 sent three rapid requests containing SQLi, XSS, and path-traversal payloads at a machine-like pace (~65 ms apart), triggering an automated decoy response.",
+      "intent": "The actor is actively probing for vulnerabilities using automated injection techniques to compromise the application or extract data.",
+      "recommendation": "Maintain the current decoy routing to safely monitor payload variations and gather additional infrastructure indicators without escalating contact."
+    },
+    {
+      "actor": "actor 09",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 58.9,
+      "source": "qwen3.6-35b-a3b",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "high",
+      "summary": "Actor 09 transmitted three requests containing SQL injection, XSS, and path traversal payloads at a machine-like pace of 65 ms intervals. The system already routed this traffic to the planted decoy at /about/admin after detecting hostile activity.",
+      "intent": "The consistent deployment of multiple attack vectors indicates an automated exploitation attempt targeting application vulnerabilities.",
+      "recommendation": "I recommend maintaining decoy routing to safely collect additional exploit data while tracking the originating IP address as a lead rather than a confirmed identity. Adjust monitoring thresholds if request volume or payload diversity increases."
+    },
+    {
+      "actor": "actor 12",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 45.4,
+      "source": "qwen3.6-35b-a3b",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 12 consistently delivered injection and traversal payloads at machine-like intervals, prompting the system to route traffic to a planted decoy.",
+      "intent": "The actor is likely an automated scanner attempting to exploit SQLi, XSS, or path-traversal vulnerabilities within the application.",
+      "recommendation": "Continue routing this actor to the decoy environment to safely gather additional telemetry and map their exploitation patterns before considering escalation."
+    },
+    {
+      "actor": "actor 17",
+      "mode": "recon",
+      "rule_stance": "DECOY",
+      "latency_s": 78.9,
+      "source": "qwen3.6-35b-a3b",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "high",
+      "summary": "Actor 17 is conducting automated reconnaissance by rapidly probing sensitive endpoints, with all three requests currently returning 404s. The machine-speed timing and blind guessing pattern strongly indicate a scripted scanner rather than human activity.",
+      "intent": "The actor aims to map the application architecture and locate exposed administrative or configuration interfaces for potential exploitation. This reconnaissance phase precedes any direct attack attempts, though exact payload goals remain uncertain until a trap is triggered.",
+      "recommendation": "I recommend maintaining the decoy stance to continue collecting behavioral data while safely containing the probing activity within controlled traps. Extending this approach will yield more intelligence without prematurely alerting the automated tool."
+    }
+  ]
+}

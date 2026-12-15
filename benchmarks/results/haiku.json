@@ -1,0 +1,58 @@
+{
+  "label": "haiku",
+  "model": "claude-haiku-5-5",
+  "rows": [
+    {
+      "actor": "actor 11",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 2.6,
+      "source": "claude-haiku-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 11 sent 3 requests in this window, all carrying SQLi, XSS, or path-traversal payloads, at a median of 65 ms between requests, which suggests automated rather than human activity. The decoy at /login/settings was already triggered by the rule.",
+      "intent": "The payload mix points to probing for injectable or traversable endpoints, but the sample is too small to establish a specific goal or whether this is a scanner or a targeted attempt.",
+      "recommendation": "Keep the decoy in place to collect further behavior, and have an operator review any additional requests from this actor and confirm that real endpoints are not exposed to these payload types. Treat the source IP only as a lead, not as a confirmed identity."
+    },
+    {
+      "actor": "actor 09",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 3.1,
+      "source": "claude-haiku-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 09 sent 3 requests in this window, all carrying SQLi, XSS, or path-traversal payloads at about 65 ms between requests, which suggests automated tooling rather than a human. The decoy at /about/admin was already triggered by the rule.",
+      "intent": "The payloads suggest reconnaissance or exploitation attempts against the application, but the sample is only 3 requests, so the specific goal is unclear. The data does not show whether the actor is after data, access, or simply probing.",
+      "recommendation": "Keep the decoy in place to collect further behavior, and alert the operator to review the captured payloads and check whether any real endpoints returned unexpected responses. Do not treat any IP address from this window as a confirmed identity."
+    },
+    {
+      "actor": "actor 12",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 1.9,
+      "source": "claude-haiku-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 12 sent 3 requests in this window, all carrying SQLi, XSS, or path-traversal payloads, at a median of 568 ms apart, which the evidence describes as machine pace. The system classified the actor as an attacker with 0.84 confidence and already routed the actor to a decoy at /about/private.",
+      "intent": "Likely automated probing for injection and traversal weaknesses, based on payload types and request cadence; the evidence does not show what the actor would do with any success, and the sample of 3 requests is small.",
+      "recommendation": "Keep the decoy in place to collect further behavior, and have an operator check that no real endpoint returned data to these payloads. Treat the source address as a lead only, not a confirmed identity, and review it against other windows before any blocking decision."
+    },
+    {
+      "actor": "actor 17",
+      "mode": "recon",
+      "rule_stance": "DECOY",
+      "latency_s": 1.8,
+      "source": "claude-haiku-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 17 sent 3 requests in this window, all to missing paths and all aimed at sensitive locations such as admin, api, config, and .git, at a median of 44 ms apart. This pattern fits automated path guessing, and the rule classified it as attacker recon with 0.80 confidence, though three requests is a small sample.",
+      "intent": "Most likely reconnaissance: probing for exposed administrative, configuration, or source-control paths before any further action. Intent beyond discovery is unknown from this evidence.",
+      "recommendation": "Keep the decoy at /products/export in place and watch whether the actor follows it or expands to other sensitive paths. Confirm the 0.80 verdict against a larger request window before any stronger action, and do not treat any IP address as a confirmed identity."
+    }
+  ]
+}

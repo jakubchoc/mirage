@@ -1,0 +1,58 @@
+{
+  "label": "opus",
+  "model": "claude-opus-5-5",
+  "rows": [
+    {
+      "actor": "actor 11",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 4.1,
+      "source": "claude-opus-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 11 sent 3 requests in this window, and every one carried SQL injection, XSS or path-traversal payloads. The median gap between requests was 65 ms, which points to an automated tool rather than a person typing.",
+      "intent": "The actor appears to be probing the app for injection and traversal weaknesses, likely with a scanner or exploit script. Three requests is a small sample, so the exact goal and sophistication are unknown.",
+      "recommendation": "I agree with keeping the actor routed to the decoy at /login/settings, and the operator should be alerted to review any payloads collected there. Treat the source IP only as a lead for correlation, not as an identity."
+    },
+    {
+      "actor": "actor 09",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 5.8,
+      "source": "claude-opus-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 09 sent 3 requests in this window, every one carrying SQLi, XSS or path-traversal payloads, at a median 65 ms apart, which is machine pace rather than human. A decoy has been planted at /about/admin, but nothing yet shows the actor touched it.",
+      "intent": "This looks like an automated scanner or script probing for injection and traversal flaws. With only 3 requests, its specific target and goal are not yet clear.",
+      "recommendation": "Keep the decoy in place and have the operator watch whether actor 09 hits /about/admin, so its tooling and targets can be characterized. If it keeps going without engaging the decoy, consider adding a tarpit, and treat any IP data as a lead for correlation, not as an identity."
+    },
+    {
+      "actor": "actor 12",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 5.0,
+      "source": "claude-opus-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 12 sent 3 requests in this window, every one carrying SQLi, XSS, or path-traversal payloads, at a median interval of 568 ms, which suggests automation rather than a human. The rule classified this as an injection-mode attacker (confidence 0.84) and routed the actor to a decoy planted at /about/private; nothing has been reported from that decoy yet.",
+      "intent": "The actor appears to be running an automated injection and traversal probe looking for exploitable input handling or file access. Three requests are too few to tell whether this is a broad scanner or a targeted attempt.",
+      "recommendation": "Keep the decoy routing in place and watch whether the actor requests /about/private and what payloads follow, since that would show whether it is a targeted operator or an indiscriminate scanner. Review the app's real input handling for the payload types seen, and treat any associated IP only as a lead."
+    },
+    {
+      "actor": "actor 17",
+      "mode": "recon",
+      "rule_stance": "DECOY",
+      "latency_s": 3.9,
+      "source": "claude-opus-5-5",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 17 made 3 requests at machine pace (median 44 ms apart), all aimed at sensitive paths and all returning 404. This pattern fits automated blind path guessing. A decoy has been planted at /products/export, but no decoy interaction has been reported yet.",
+      "intent": "The actor appears to be running automated reconnaissance to find exposed admin, API, config, or .git resources, though three requests is a small sample to judge intent from.",
+      "recommendation": "I recommend keeping the decoy in place and watching whether the actor touches /products/export, since that would confirm intent and reveal more of their tooling. Treat the source IP only as a lead, and have the operator review any decoy hits before escalating."
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "label": "heuristic",
+  "model": "heuristic",
+  "rows": [
+    {
+      "actor": "actor 11",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 0.0,
+      "source": "heuristic",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "high",
+      "summary": "Automated injection activity over 3 requests \u2014 100% of requests carried injection/traversal payloads (SQLi/XSS/path-traversal).",
+      "intent": "Probing for an injectable flaw (SQLi/XSS/traversal) to exploit.",
+      "recommendation": "Keep him in the decoy and keep collecting \u2014 he has committed a hostile act. Do not tip him off."
+    },
+    {
+      "actor": "actor 09",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 0.0,
+      "source": "heuristic",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "high",
+      "summary": "Automated injection activity over 3 requests \u2014 100% of requests carried injection/traversal payloads (SQLi/XSS/path-traversal).",
+      "intent": "Probing for an injectable flaw (SQLi/XSS/traversal) to exploit.",
+      "recommendation": "Keep him in the decoy and keep collecting \u2014 he has committed a hostile act. Do not tip him off."
+    },
+    {
+      "actor": "actor 12",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 0.0,
+      "source": "heuristic",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "high",
+      "summary": "Automated injection activity over 3 requests \u2014 100% of requests carried injection/traversal payloads (SQLi/XSS/path-traversal).",
+      "intent": "Probing for an injectable flaw (SQLi/XSS/traversal) to exploit.",
+      "recommendation": "Keep him in the decoy and keep collecting \u2014 he has committed a hostile act. Do not tip him off."
+    },
+    {
+      "actor": "actor 17",
+      "mode": "recon",
+      "rule_stance": "DECOY",
+      "latency_s": 0.0,
+      "source": "heuristic",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "high",
+      "summary": "Automated recon activity over 3 requests \u2014 100% of requests hit missing paths (404) \u2014 blind path guessing.",
+      "intent": "Mapping the attack surface \u2014 enumerating paths to find a way in.",
+      "recommendation": "Keep him in the decoy and keep collecting \u2014 he has committed a hostile act. Do not tip him off."
+    }
+  ]
+}

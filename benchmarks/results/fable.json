@@ -1,0 +1,58 @@
+{
+  "label": "fable",
+  "model": "claude-fable-5-2",
+  "rows": [
+    {
+      "actor": "actor 11",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 5.5,
+      "source": "claude-fable-5-2",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 11 sent three requests in this window, all carrying injection or traversal payloads (SQLi/XSS/path-traversal) at a median 65 ms apart, which indicates automated tooling rather than manual browsing. A decoy was planted at /login/settings, but no interaction with it has been reported yet.",
+      "intent": "This is most likely automated scanning for injection or traversal weaknesses in the web app. With only three requests, the specific target and the skill of the operator behind the tool remain uncertain.",
+      "recommendation": "I agree with the decoy response already taken; consider keeping the actor routed there and reviewing whatever the decoy at /login/settings collects before escalating. Treat any source address as a lead rather than a confirmed identity, and consider checking that the probed inputs are properly validated."
+    },
+    {
+      "actor": "actor 09",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 9.0,
+      "source": "claude-fable-5-2",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 09 sent three requests in this window, and all three carried injection or traversal payloads, at a median of 65 ms apart, which points to an automated tool rather than a person typing. A decoy is planted at /about/admin, but nothing given shows it has been touched or has revealed anything yet.",
+      "intent": "Most likely automated probing for injectable or traversable inputs, either a scanner or a scripted attack run. The specific goal and who is behind it are unknown; three requests are too few to tell, and the source address would be only a lead.",
+      "recommendation": "I agree with the decoy response already taken; consider keeping him routed there and collecting what he sends, since the hostile payloads justify it and collection may clarify his goal. Consider reviewing whether any of the three payloads reached a real endpoint before the routing took effect."
+    },
+    {
+      "actor": "actor 12",
+      "mode": "injection",
+      "rule_stance": "DECOY",
+      "latency_s": 7.3,
+      "source": "claude-fable-5-2",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 12 sent 3 requests in this window, all carrying injection or traversal payloads (SQLi/XSS/path traversal), at a median 568 ms apart, which points to automated tooling. A decoy was planted at /about/private, but no interaction with it has been reported yet.",
+      "intent": "Most likely automated probing for injection or traversal weaknesses, though the specific target and goal are unclear from only three requests. Who is behind it is unknown, and any source address should be treated as a lead rather than an identity.",
+      "recommendation": "I agree with the decoy response already taken; consider keeping the actor routed to the decoy and watching whether they touch /about/private or change payloads. It may also be worth checking that the endpoints they probed handle such input safely, and escalating to a slow-down if volume increases."
+    },
+    {
+      "actor": "actor 17",
+      "mode": "recon",
+      "rule_stance": "DECOY",
+      "latency_s": 6.2,
+      "source": "claude-fable-5-2",
+      "stance": "DECOY",
+      "diverged": false,
+      "confidence": "medium",
+      "summary": "Actor 17 made 3 requests in this window, all to sensitive paths (admin/api/config/.git-style) that returned 404, at a median of 44 ms apart, which points to automated blind path guessing. A decoy is planted at /products/export, but no interaction with it is reported yet.",
+      "intent": "Most likely automated reconnaissance to find exposed admin, config or repository endpoints. The sample is only three requests, so whether this is a targeted operator or an opportunistic scanner remains uncertain.",
+      "recommendation": "I agree with the decoy response already taken; consider keeping it in place and watching whether the actor touches /products/export to learn more about his goals. Treat any source address as a lead rather than an identity, and reassess if activity moves beyond 404 probing."
+    }
+  ]
+}

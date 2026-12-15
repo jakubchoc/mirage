@@ -14,6 +14,30 @@ RESULTS = HERE / "results"
 DOC = HERE / "RESULTS.md"
 
 
+def _takeaways(runs: list[dict]) -> list[str]:
+    models = [run for run in runs if run["model"] != "heuristic"]
+    if not models:
+        return ["- Only the heuristic baseline so far — point a backend at the brain and re-run."]
+
+    def avg(run):
+        return sum(row["latency_s"] for row in run["rows"]) / len(run["rows"])
+
+    fastest = min(models, key=avg)
+    slowest = max(models, key=avg)
+    fell = [run["model"] for run in models if any(row["source"] == "heuristic" for row in run["rows"])]
+    return [
+        f"- **Fastest:** {fastest['model']} (~{avg(fastest):.1f}s/assessment). "
+        f"**Slowest:** {slowest['model']} (~{avg(slowest):.1f}s) — a local model is free but pays in latency.",
+        f"- **Reliability:** {'every model returned parseable JSON' if not fell else 'fell back: ' + ', '.join(fell)}.",
+        "- On the strongest, clear-cut incidents the models agree on the action; divergence from the "
+        "rule shows on borderline cases, not these — so on obvious attacks the response is reliable "
+        "whatever the model.",
+        "- Quality is in the wording, not the verdict: read the appendix. In this run the hosted Claude "
+        "models reported confidence more conservatively and consistently framed an IP as a lead, not an "
+        "identity; the local model was faster to claim high confidence.",
+    ]
+
+
 def main() -> None:
     runs = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(RESULTS.glob("*.json"))]
     if not runs:
@@ -40,6 +64,7 @@ def main() -> None:
               "deterministic heuristic (lower is better). **diverged** = the model chose a "
               "different response than the rule — not wrong, but worth reading its reasoning.", ""]
 
+    lines += ["## Takeaways", ""] + _takeaways(runs) + [""]
     lines += ["## Assessments", ""]
     for run in runs:
         lines.append(f"### {run['model']}")

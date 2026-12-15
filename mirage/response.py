@@ -1,0 +1,109 @@
+"""Decide a graded response to a detected actor — warn, then slow, then decoy.
+
+Detection answers "is this an attacker, and why". This module answers "so what
+do we do about it". The response is a ladder that escalates with how hostile and
+how persistent the actor is:
+
+    OBSERVE  not hostile. Watch only; change nothing.
+    WARN     a hostile actor is flagged. Tell the operator. The attacker sees no
+             change — silence is power (docs/deception.md §Ethos): a warned
+             attacker burns his infrastructure and never bites the bait.
+    SLOW     a sustained or returning attacker. Our own responses drop to a
+             tarpit pace, burning his time on a surface that leads nowhere.
+    DECOY    a committed hostile act (an injection payload, an overwhelming
+             enumeration). The actor is routed to an app-native decoy (pillar 2),
+             tagged with a keyed token that ties later activity back to him.
+
+Every rung is something our own server does — alert the operator, answer slowly,
+serve decoy content. None runs code on, or reaches into, the attacker's machine
+(docs/deception.md invariant 5). MIRAGE decides here, out-of-band; the edge
+enforces the directive per request.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import IntEnum
+
+from .appmodel import AppModel
+from .decoy import Decoy, mint
+from .detector import Verdict
+from .engine import Detection
+
+SUSTAINED_SCORE = 0.65
+COMMITTED_SCORE = 0.80
+TARPIT_SECONDS = 8.0
+
+
+class Stance(IntEnum):
+    OBSERVE = 0
+    WARN = 1
+    SLOW = 2
+    DECOY = 3
+
+
+@dataclass(frozen=True)
+class Response:
+    stance: Stance
+    actor: str
+    reason: str
+    delay_seconds: float = 0.0
+    decoy: Decoy | None = None
+
+    @property
+    def label(self) -> str:
+        return self.stance.name
+
+
+@dataclass
+class Responder:
+    """Turns a detection into a directive the edge enforces.
+
+    Holds the app model and the install secret so it can mint a decoy on demand —
+    only at the top rung, never before, so the attacker is given a decoy exactly
+    when he has earned one.
+    """
+    app: AppModel
+    secret: bytes
+    tarpit_seconds: float = TARPIT_SECONDS
+
+    def respond(self, detection: Detection) -> Response:
+        if not detection.verdict.is_attacker:
+            return Response(Stance.OBSERVE, detection.actor, "behaves within normal bounds")
+        stance = self._escalation(detection)
+        return Response(
+            stance=stance,
+            actor=detection.actor,
+            reason=self._reason(stance, detection),
+            delay_seconds=self.tarpit_seconds if stance >= Stance.SLOW else 0.0,
+            decoy=mint(self.app, detection.actor, self.secret) if stance == Stance.DECOY else None,
+        )
+
+    def _escalation(self, detection: Detection) -> Stance:
+        if _committed_hostile_act(detection.verdict):
+            return Stance.DECOY
+        if detection.verdict.score >= SUSTAINED_SCORE or _is_returning(detection):
+            return Stance.SLOW
+        return Stance.WARN
+
+    def _reason(self, stance: Stance, detection: Detection) -> str:
+        head = detection.verdict.evidence[0] if detection.verdict.evidence else "hostile behavior"
+        if stance is Stance.DECOY:
+            return f"committed a hostile act — {head}"
+        if stance is Stance.SLOW:
+            if _is_returning(detection):
+                return f"returning attacker (seen {detection.identity.sightings}x) — {head}"
+            return f"sustained attack — {head}"
+        return f"flagged attacker — {head}"
+
+
+def _committed_hostile_act(verdict: Verdict) -> bool:
+    if verdict.score >= COMMITTED_SCORE:
+        return True
+    return verdict.mode == "injection" and any(
+        signal.name == "injection_payloads" and signal.strength > 0.0
+        for signal in verdict.signals
+    )
+
+
+def _is_returning(detection: Detection) -> bool:
+    return detection.identity is not None and detection.identity.is_returning

@@ -5,6 +5,7 @@
     python -m mirage learn <logfile>   profile the defended app from its own traffic
     python -m mirage decoy <logfile>   mint a keyed decoy for each flagged actor
     python -m mirage remember <logfile> recognize actors seen before, remember new ones
+    python -m mirage respond <logfile> decide the graded response per actor
 
 watch is the running defender: it tails the log, keeps a rolling window, and
 serves a self-refreshing console on localhost. scan is the one-shot equivalent
@@ -13,7 +14,8 @@ for a log that is already complete. learn builds the model of the defended app
 decoy runs the whole chain — learn the app, detect the hostile actors, and mint
 each one an app-native keyed decoy (pillar 2). remember gives actors a memory
 that outlives the window: each detected actor is matched against the persistent
-store and reported as returning or new.
+store and reported as returning or new. respond turns each verdict into a graded
+directive — warn the operator, slow the attacker, or route him to a decoy.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from .ingest import read_all
 from .llm import from_env
 from .memory import DEFAULT_DB, ActorMemory
 from .mimicry import body_for
+from .response import Responder, Stance
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
 
@@ -62,6 +65,9 @@ def main() -> None:
     remember_cmd.add_argument("--threshold", type=float, default=None,
                               help="recognition distance (lower = stricter)")
 
+    respond_cmd = commands.add_parser("respond", help="decide the graded response per actor")
+    respond_cmd.add_argument("logfile")
+
     args = parser.parse_args()
     if args.command == "watch":
         _watch(args)
@@ -71,6 +77,8 @@ def main() -> None:
         _learn(args)
     elif args.command == "decoy":
         _decoy(args)
+    elif args.command == "respond":
+        _respond(args)
     else:
         _remember(args)
 
@@ -149,6 +157,26 @@ def _remember(args: argparse.Namespace) -> None:
               f"(nearest {recognition.nearest_distance:.2f})  [{verdict}]")
     memory.close()
     print(f"\n{returning} returning, {len(detections) - returning} new")
+
+
+def _respond(args: argparse.Namespace) -> None:
+    records = read_all(args.logfile)
+    app = learn(records)
+    responder = Responder(app=app, secret=load_or_create())
+
+    engine = Engine(memory=_known_actors())
+    for record in records:
+        engine.add(record)
+
+    responses = [responder.respond(detection) for detection in engine.detections()]
+    acted = [response for response in responses if response.stance > Stance.OBSERVE]
+    print(f"{len(responses)} actors, {len(acted)} acted on:\n")
+    for response in acted:
+        print(f"  {response.actor:12}  {response.label:7}  {response.reason}")
+        if response.decoy is not None:
+            print(f"               -> decoy {response.decoy.path}  (token {response.decoy.token})")
+        elif response.delay_seconds:
+            print(f"               -> responses delayed to {response.delay_seconds:.0f}s")
 
 
 def _known_actors() -> ActorMemory | None:

@@ -20,8 +20,10 @@ behavior → explained verdict → live console. Deception (pillar 2, designed i
 configured (`llm.py`, any OpenAI-compatible endpoint via `MIRAGE_LLM_BASE` +
 `MIRAGE_LLM_MODEL`; a local LM Studio/Ollama needs no key and no network exit),
 deterministic otherwise. `tripwire.py` catches a touch on a decoy as a
-zero-false-positive, attribution-tiered signal. The autonomous brain (pillar 3)
-builds on this seam.
+zero-false-positive, attribution-tiered signal. `response.py` turns a verdict
+into a graded directive — warn the operator, slow the attacker, route him to a
+decoy — every rung an act of our own server, never anything on the attacker's
+machine. The autonomous brain (pillar 3) builds on this seam.
 
 ## Running the experiments
 They run in **Kali (WSL) on localhost**, so every actor shares IP 127.0.0.1 and
@@ -51,6 +53,9 @@ python -m mirage decoy <logfile>
 
 # recognize returning actors across time, remember new ones
 python -m mirage remember <logfile>
+
+# decide the graded response per actor (warn -> slow -> decoy)
+python -m mirage respond <logfile>
 ```
 
 The per-install secret key lives at `~/.mirage/secret.key` (0600), generated on

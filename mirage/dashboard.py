@@ -19,6 +19,7 @@ import statistics
 import time
 from typing import TYPE_CHECKING
 
+from .campaign import correlate, labels_by_actor
 from .fingerprint import SENSITIVE_PATH, Request
 from .incident import Incident
 from .response import Stance
@@ -60,12 +61,23 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
            assessments: dict[str, Assessment] | None = None) -> str:
     assessments = assessments or {}
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
+    campaigns = correlate(incidents)
+    campaign_of = labels_by_actor(campaigns)
     rows = "".join(
-        _incident(incident, index, assessments.get(incident.detection.actor))
+        _incident(incident, index, assessments.get(incident.detection.actor),
+                  campaign_of.get(incident.detection.actor))
         for index, incident in enumerate(incidents)
     ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
-    return _PAGE.format(refresh=refresh, nav=_nav(), flagged=flagged, total=len(incidents), rows=rows)
+    return _PAGE.format(refresh=refresh, nav=_nav(), flagged=flagged, total=len(incidents),
+                        campaigns=_campaign_pill(campaigns), rows=rows)
+
+
+def _campaign_pill(campaigns: list) -> str:
+    if not campaigns:
+        return ""
+    linked = sum(campaign.size for campaign in campaigns)
+    return f'<span class="count"><b>{len(campaigns)}</b> campaign{"s" if len(campaigns) != 1 else ""} · {linked} linked</span>'
 
 
 def _nav() -> str:
@@ -86,7 +98,8 @@ def _icon(name: str) -> str:
             f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{_ICONS[name]}</svg>')
 
 
-def _incident(incident: Incident, index: int, assessment: Assessment | None) -> str:
+def _incident(incident: Incident, index: int, assessment: Assessment | None,
+              campaign: str | None) -> str:
     detection = incident.detection
     verdict = detection.verdict
     stats = _session_stats(detection.requests)
@@ -96,7 +109,7 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None) -> 
     head = f"""
       <tr class="head"{f' onclick="toggle({index})"' if expandable else ''}>
         <td class="caret">{_icon('chevron') if expandable else ''}</td>
-        <td class="actor">{_actor_cell(detection)}</td>
+        <td class="actor">{_actor_cell(detection, campaign)}</td>
         <td><span class="badge {state}">{'ATTACKER' if verdict.is_attacker else 'CLEAN'}</span></td>
         <td>
           <div class="conf">
@@ -197,12 +210,12 @@ def _clock(ts: float) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(ts)) if ts else "—"
 
 
-def _actor_cell(detection) -> str:
+def _actor_cell(detection, campaign: str | None) -> str:
     identity = detection.identity
-    if identity is None:
-        return html.escape(detection.actor)
-    return (f'{html.escape(identity.actor_id)}'
-            f'<div class="seen">seen {identity.sightings}×</div>')
+    name = html.escape(identity.actor_id) if identity is not None else html.escape(detection.actor)
+    tag = f'<span class="campaign">campaign {html.escape(campaign)}</span>' if campaign else ""
+    seen = f'<div class="seen">seen {identity.sightings}×</div>' if identity is not None else ""
+    return f"{name}{tag}{seen}"
 
 
 def _session_stats(requests: list[Request]) -> dict[str, float]:
@@ -278,6 +291,9 @@ _PAGE = """<!doctype html>
   .actor {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }}
   .actor .seen {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:11px;
                   color:var(--muted-foreground); margin-top:2px; }}
+  .actor .campaign {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:10px; font-weight:600;
+                      margin-left:8px; padding:1px 7px; border-radius:999px; vertical-align:middle;
+                      color:var(--slow); border:1px solid color-mix(in oklch, var(--slow) 40%, var(--border)); }}
   .badge {{ font-size:11px; font-weight:500; padding:2px 9px; border-radius:999px;
             border:1px solid transparent; white-space:nowrap; }}
   .badge.attacker {{ background:var(--destructive); color:var(--primary-foreground); }}
@@ -351,6 +367,7 @@ _PAGE = """<!doctype html>
     <div class="toolbar">
       <h1>Detections</h1>
       <span class="tag">Behavior → verdict → graded response → decoy intel → analyst.</span>
+      {campaigns}
       <span class="count"><b>{flagged}</b> / {total} flagged</span>
     </div>
     <div class="wrap">

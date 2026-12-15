@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from .appmodel import AppModel, learn
 from .brain import Analyst, Assessment, assess
+from .campaign import Campaign, correlate
 from .decoy import Decoy, mint
 from .detector import Verdict, classify
 from .engine import Detection, Engine, detect
@@ -34,4 +35,5 @@ __all__ = [
     "Llm", "from_env", "body_for", "Tripwire", "Touch",
     "ActorMemory", "Recognition", "Responder", "Response", "Stance", "Incident",
     "Trap", "serve_trap", "Analyst", "Assessment", "assess",
+    "Campaign", "correlate",
 ]

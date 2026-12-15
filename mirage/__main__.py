@@ -6,6 +6,7 @@
     python -m mirage decoy <logfile>   mint a keyed decoy for each flagged actor
     python -m mirage remember <logfile> recognize actors seen before, remember new ones
     python -m mirage respond <logfile> decide the graded response per actor
+    python -m mirage trap <logfile>    serve the decoy surface + console, catch real bites
 
 watch is the running defender: it tails the log, keeps a rolling window, and
 serves a self-refreshing console on localhost. scan is the one-shot equivalent
@@ -15,7 +16,9 @@ decoy runs the whole chain — learn the app, detect the hostile actors, and min
 each one an app-native keyed decoy (pillar 2). remember gives actors a memory
 that outlives the window: each detected actor is matched against the persistent
 store and reported as returning or new. respond turns each verdict into a graded
-directive — warn the operator, slow the attacker, or route him to a decoy.
+directive — warn the operator, slow the attacker, or route him to a decoy. trap
+stands up the decoy surface (the fake service) next to the console, so a real
+hit on a decoy is caught and shown — delivery end to end.
 """
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ from .mimicry import body_for
 from .response import Responder, Stance
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
+from .trap import DEFAULT_TRAP_PORT, Trap, serve_trap
 from .tripwire import Tripwire
 
 
@@ -69,6 +73,12 @@ def main() -> None:
     respond_cmd = commands.add_parser("respond", help="decide the graded response per actor")
     respond_cmd.add_argument("logfile")
 
+    trap_cmd = commands.add_parser("trap", help="serve the decoy surface + console, catch real bites")
+    trap_cmd.add_argument("logfile")
+    trap_cmd.add_argument("--host", default=DEFAULT_HOST)
+    trap_cmd.add_argument("--port", type=int, default=DEFAULT_PORT, help="operator console port")
+    trap_cmd.add_argument("--trap-port", type=int, default=DEFAULT_TRAP_PORT, help="decoy surface port")
+
     args = parser.parse_args()
     if args.command == "watch":
         _watch(args)
@@ -80,6 +90,8 @@ def main() -> None:
         _decoy(args)
     elif args.command == "respond":
         _respond(args)
+    elif args.command == "trap":
+        _trap(args)
     else:
         _remember(args)
 
@@ -193,6 +205,33 @@ def _safe_read(path: str) -> list:
         return read_all(path)
     except FileNotFoundError:
         return []
+
+
+def _trap(args: argparse.Namespace) -> None:
+    records = read_all(args.logfile)
+    responder = _responder(records)
+    tripwire = Tripwire()
+    engine = Engine(memory=_known_actors(), responder=responder, tripwire=tripwire)
+    for record in records:
+        engine.add(record)
+
+    trap = Trap(tripwire=tripwire)
+    llm = from_env()
+    decoys = [incident.response.decoy for incident in engine.incidents()
+              if incident.response is not None and incident.response.decoy is not None]
+    for decoy in decoys:
+        trap.arm(decoy, body_for(responder.app, decoy, llm))
+
+    threading.Thread(target=serve_trap, args=(trap, args.host, args.trap_port), daemon=True).start()
+    print(f"MIRAGE trap — console http://{args.host}:{args.port}  decoy surface http://{args.host}:{args.trap_port}")
+    print(f"{len(decoys)} decoys armed. Trip one to see it land in the console:")
+    for decoy in decoys:
+        print(f"  curl http://{args.host}:{args.trap_port}{decoy.path}")
+        print(f"  curl -H 'Host: {decoy.token}.decoy.invalid' http://{args.host}:{args.trap_port}/internal")
+    try:
+        serve(engine, host=args.host, port=args.port)
+    except KeyboardInterrupt:
+        pass
 
 
 def _known_actors() -> ActorMemory | None:

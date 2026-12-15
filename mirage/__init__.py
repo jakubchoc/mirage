@@ -24,6 +24,7 @@ from .memory import ActorMemory, Recognition
 from .mimicry import body_for
 from .response import Responder, Response, Stance
 from .secret import load_or_create
+from .trap import Trap, serve_trap
 from .tripwire import Touch, Tripwire
 
 __all__ = [
@@ -31,4 +32,5 @@ __all__ = [
     "AppModel", "learn", "Decoy", "mint", "load_or_create",
     "Llm", "from_env", "body_for", "Tripwire", "Touch",
     "ActorMemory", "Recognition", "Responder", "Response", "Stance", "Incident",
+    "Trap", "serve_trap",
 ]

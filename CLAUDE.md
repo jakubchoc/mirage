@@ -56,6 +56,9 @@ python -m mirage remember <logfile>
 
 # decide the graded response per actor (warn -> slow -> decoy)
 python -m mirage respond <logfile>
+
+# serve the decoy surface + console together, catch a real bite (delivery)
+python -m mirage trap <logfile> --port 8600 --trap-port 8601
 ```
 
 The per-install secret key lives at `~/.mirage/secret.key` (0600), generated on

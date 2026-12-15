@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,7 +62,10 @@ class ActorMemory:
         self._threshold = threshold
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(str(path))
+        # The live console serves from a thread pool, so the connection is shared
+        # across threads and every access is serialized by the lock.
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS actors ("
             " id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -94,10 +98,12 @@ class ActorMemory:
         return Recognition(_label(row_id), False, nearest, 1)
 
     def known_count(self) -> int:
-        return self._db.execute("SELECT COUNT(*) FROM actors").fetchone()[0]
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM actors").fetchone()[0]
 
     def close(self) -> None:
-        self._db.close()
+        with self._lock:
+            self._db.close()
 
     def _nearest(self, vector: Vector, known: list[_KnownActor]) -> tuple[_KnownActor | None, float]:
         if not known:
@@ -111,23 +117,26 @@ class ActorMemory:
         return None, nearest_distance
 
     def _load(self) -> list[_KnownActor]:
-        rows = self._db.execute("SELECT id, vector, sightings FROM actors").fetchall()
+        with self._lock:
+            rows = self._db.execute("SELECT id, vector, sightings FROM actors").fetchall()
         return [_KnownActor(row_id, json.loads(vector), sightings) for row_id, vector, sightings in rows]
 
     def _insert(self, vector: Vector, now: float) -> int:
-        cursor = self._db.execute(
-            "INSERT INTO actors (vector, sightings, first_seen, last_seen) VALUES (?, 1, ?, ?)",
-            (_dump(vector), now, now),
-        )
-        self._db.commit()
-        return cursor.lastrowid
+        with self._lock:
+            cursor = self._db.execute(
+                "INSERT INTO actors (vector, sightings, first_seen, last_seen) VALUES (?, 1, ?, ?)",
+                (_dump(vector), now, now),
+            )
+            self._db.commit()
+            return cursor.lastrowid
 
     def _update(self, row_id: int, vector: Vector, sightings: int, now: float) -> None:
-        self._db.execute(
-            "UPDATE actors SET vector = ?, sightings = ?, last_seen = ? WHERE id = ?",
-            (_dump(vector), sightings, now, row_id),
-        )
-        self._db.commit()
+        with self._lock:
+            self._db.execute(
+                "UPDATE actors SET vector = ?, sightings = ?, last_seen = ? WHERE id = ?",
+                (_dump(vector), sightings, now, row_id),
+            )
+            self._db.commit()
 
 
 def _centroid(actor: _KnownActor, latest: Vector) -> Vector:

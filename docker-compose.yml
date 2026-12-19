@@ -1,0 +1,58 @@
+# One command to run MIRAGE in front of your app:
+#
+#   MIRAGE_UPSTREAM=http://your-app:PORT docker compose up -d
+#
+# The edge faces the network (put Cloudflare or your load balancer in front of
+# it); the console is bound to the host's localhost only — it is the operator's
+# own view, never a public surface.
+#
+# A per-install secret (decoy/watermark keys) and the request log live in named
+# volumes, shared by both services so their marks match and survive restarts.
+# Point an LLM at MIRAGE with the MIRAGE_LLM_* variables (optional; a local model
+# needs no key — see DEPLOY.md).
+
+services:
+  edge:
+    build: .
+    command:
+      - edge
+      - --upstream
+      - "${MIRAGE_UPSTREAM:?set MIRAGE_UPSTREAM to your app's base URL, e.g. http://app:8080}"
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - --log
+      - /data/requests.jsonl
+    environment:
+      MIRAGE_LLM_BASE: "${MIRAGE_LLM_BASE:-}"
+      MIRAGE_LLM_MODEL: "${MIRAGE_LLM_MODEL:-}"
+      MIRAGE_LLM_KEY: "${MIRAGE_LLM_KEY:-}"
+    ports:
+      - "${MIRAGE_EDGE_BIND:-0.0.0.0}:8080:8080"
+    volumes:
+      - mirage-data:/data
+      - mirage-secret:/root/.mirage
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  console:
+    build: .
+    command:
+      - watch
+      - /data/requests.jsonl
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8600"
+    ports:
+      - "127.0.0.1:8600:8600"
+    volumes:
+      - mirage-data:/data
+      - mirage-secret:/root/.mirage
+    restart: unless-stopped
+
+volumes:
+  mirage-data:
+  mirage-secret:

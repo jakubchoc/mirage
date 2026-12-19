@@ -1,0 +1,10 @@
+.git
+experiments
+tests
+benchmarks
+docs
+*.md
+*.html
+*.jsonl
+*.db
+evidence

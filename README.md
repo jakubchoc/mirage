@@ -65,6 +65,13 @@ The gates (full write-up in
 Every actor tested — including ARTEX — shares one IP (`127.0.0.1`); separation
 is purely behavioral.
 
+**End-to-end against ARTEX** ([`experiments/duel/RESULTS.md`](experiments/duel/RESULTS.md)):
+in a live run, ARTEX — driven by an LLM brain — attacked a MIRAGE-defended lab
+target. MIRAGE flagged its recon by behaviour, and ARTEX followed MIRAGE's
+human-invisible agent beacon, marking itself as an automated attacker. A first
+proof that both mechanisms fire against a real autonomous adversary — with the
+honest limits (single NAT'd IP, unguarded agent, small sample) in the write-up.
+
 - Full concept and roadmap: [`CONCEPT.md`](CONCEPT.md)
 
 ## Run it

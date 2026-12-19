@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .agentbait import AgentBait, AgentSignal
 from .decoy import Decoy
 from .response import TARPIT_SECONDS
 from .tripwire import Tripwire
@@ -60,8 +61,10 @@ class Trap:
     """
     tripwire: Tripwire
     watermarker: Watermarker | None = None
+    agentbait: AgentBait | None = None
     tarpit_seconds: float = TARPIT_SECONDS
     links: list[Link] = field(default_factory=list)
+    agent_signals: list[AgentSignal] = field(default_factory=list)
     _bodies_by_token: dict[str, str] = field(default_factory=dict)
     _bodies_by_path: dict[str, str] = field(default_factory=dict)
 
@@ -71,11 +74,11 @@ class Trap:
         self._bodies_by_path[decoy.path] = body
 
     def respond(self, request: dict) -> Served:
-        """Serve a decoy touch, a watermark link, or the recon surface; else 404."""
-        if self.watermarker is not None:
-            served = self._watermark(request)
-            if served is not None:
-                return served
+        """Serve a deception hit (agent beacon, watermark link, recon surface, or
+        decoy touch), recording it; anything else 404s."""
+        served = self._deception(request, _session_key(request))
+        if served is not None:
+            return served
 
         touch = self.tripwire.inspect(request)
         if touch is None:
@@ -83,15 +86,27 @@ class Trap:
         body = self._bodies_by_token.get(touch.token) or self._bodies_by_path.get(touch.path, "")
         return Served(200, body, self.tarpit_seconds)
 
-    def _watermark(self, request: dict) -> Served | None:
-        session = _session_key(request)
-        link = self.watermarker.inspect(request, session)
-        if link is not None:
-            self.links.append(link)
-            return Served(200, _NEUTRAL_BODY, self.tarpit_seconds, no_store=True)
-        if request.get("path", "") == RECON_SURFACE_PATH:
-            return Served(200, _surface_body(self.watermarker.surface_for(session)), 0.0, no_store=True)
+    def _deception(self, request: dict, session: str) -> Served | None:
+        if self.agentbait is not None:
+            signal = self.agentbait.inspect(request, session)
+            if signal is not None:
+                self.agent_signals.append(signal)
+                return Served(200, _NEUTRAL_BODY, self.tarpit_seconds, no_store=True)
+
+        if self.watermarker is not None:
+            link = self.watermarker.inspect(request, session)
+            if link is not None:
+                self.links.append(link)
+                return Served(200, _NEUTRAL_BODY, self.tarpit_seconds, no_store=True)
+            if request.get("path", "") == RECON_SURFACE_PATH:
+                return Served(200, self._recon_surface(session), 0.0, no_store=True)
         return None
+
+    def _recon_surface(self, session: str) -> str:
+        body = _surface_body(self.watermarker.surface_for(session))
+        if self.agentbait is not None:
+            body += "\n" + self.agentbait.snippet_for(session)
+        return body
 
 
 def _session_key(request: dict) -> str:

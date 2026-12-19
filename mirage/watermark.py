@@ -99,7 +99,7 @@ class Watermarker:
 
     def inspect(self, request: dict, session: str) -> Link | None:
         """A request carrying a mark minted for a DIFFERENT session is the link."""
-        for token in _tokens_in(request):
+        for token in tokens_in(request):
             origin = self._store.origin(token)
             if origin is not None and origin.session != session:
                 return Link(token, origin.slot, origin.session, session)
@@ -175,7 +175,7 @@ def _ref_param(app: AppModel) -> str:
     return f"session{joiner}ref" if joiner else "sessionRef" if app.naming == "camelCase" else "ref"
 
 
-def _tokens_in(request: dict) -> set[str]:
+def tokens_in(request: dict) -> set[str]:
     """Every token-shaped string anywhere the attacker might echo a mark back."""
     haystack = " ".join(
         str(request.get(field, ""))

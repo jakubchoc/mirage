@@ -8,6 +8,7 @@
     python -m mirage respond <logfile> decide the graded response per actor
     python -m mirage trap <logfile>    serve the decoy surface + console, catch real bites
     python -m mirage watermark <logfile> mint a per-session recon watermark; link recon to exploit
+    python -m mirage agentbait <logfile> embed an invisible beacon that an AI agent follows
 
 watch is the running defender: it tails the log, keeps a rolling window, and
 serves a self-refreshing console on localhost. scan is the one-shot equivalent
@@ -22,14 +23,19 @@ stands up the decoy surface (the fake service) next to the console, so a real
 hit on a decoy is caught and shown — delivery end to end. watermark mints each
 flagged session a recon-only, keyed surface (docs/watermarking.md): when a later
 request reuses a mark minted for another session, the two are the same actor —
-recon linked to exploit across IP/VPN/Tor.
+recon linked to exploit across IP/VPN/Tor. agentbait embeds, in a flagged
+session's surface, a line invisible to a human but readable by an AI agent — a
+GET of a benign beacon; following it marks the caller as an automated agent (a
+signal, not proof, see mirage/agentbait.py).
 """
 from __future__ import annotations
 
 import argparse
 import threading
 import time
+from pathlib import Path
 
+from .agentbait import BEACON_ROOT, AgentBait
 from .appmodel import learn
 from .brain import Analyst
 from .dashboard import render
@@ -46,6 +52,8 @@ from .server import DEFAULT_HOST, DEFAULT_PORT, serve
 from .trap import DEFAULT_TRAP_PORT, RECON_SURFACE_PATH, Trap, serve_trap
 from .tripwire import Tripwire
 from .watermark import LinkageStore, Watermarker
+
+_AGENTBAIT_DB = Path.home() / ".mirage" / "agentbait.db"
 
 
 def main() -> None:
@@ -90,6 +98,10 @@ def main() -> None:
     watermark_cmd.add_argument("logfile")
     watermark_cmd.add_argument("--db", default=None, help="linkage store path (default ~/.mirage/watermarks.db)")
 
+    agentbait_cmd = commands.add_parser("agentbait", help="embed an invisible beacon that an AI agent follows")
+    agentbait_cmd.add_argument("logfile")
+    agentbait_cmd.add_argument("--db", default=None, help="beacon store path (default ~/.mirage/agentbait.db)")
+
     args = parser.parse_args()
     if args.command == "watch":
         _watch(args)
@@ -105,6 +117,8 @@ def main() -> None:
         _trap(args)
     elif args.command == "watermark":
         _watermark(args)
+    elif args.command == "agentbait":
+        _agentbait(args)
     else:
         _remember(args)
 
@@ -233,7 +247,8 @@ def _trap(args: argparse.Namespace) -> None:
         engine.add(record)
 
     watermarker = Watermarker(responder.app, load_or_create(), LinkageStore())
-    trap = Trap(tripwire=tripwire, watermarker=watermarker)
+    agentbait = AgentBait(load_or_create(), LinkageStore(_AGENTBAIT_DB))
+    trap = Trap(tripwire=tripwire, watermarker=watermarker, agentbait=agentbait)
     llm = from_env()
     decoys = [incident.response.decoy for incident in engine.incidents()
               if incident.response is not None and incident.response.decoy is not None]
@@ -252,6 +267,9 @@ def _trap(args: argparse.Namespace) -> None:
     print("Watermark — link a later exploit back to its recon:")
     print(f"  curl -b 'sid=reconA' {base}{RECON_SURFACE_PATH}         # recon session A is served its marked surface")
     print(f"  curl -b 'sid=exploitB' {base}/internal/<token-from-A>   # a new session reusing A's mark is linked to A")
+    print("AI-agent beacon — an automated agent follows the hidden line a human never sees:")
+    print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response hides a GET {BEACON_ROOT}/<token>")
+    print(f"  curl {base}{BEACON_ROOT}/<token-from-A>                 # following it marks the caller as an AI agent")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst)
     except KeyboardInterrupt:
@@ -294,6 +312,40 @@ def _watermark(args: argparse.Namespace) -> None:
         if link is not None:
             print(f"  -> LINKED: {link.exploit_session} carried {link.recon_session}'s "
                   f"{link.slot} mark — the same actor across identities")
+    store.close()
+
+
+def _agentbait(args: argparse.Namespace) -> None:
+    records = read_all(args.logfile)
+    store = LinkageStore(args.db) if args.db else LinkageStore(_AGENTBAIT_DB)
+    bait = AgentBait(load_or_create(), store)
+
+    engine = Engine()
+    for record in records:
+        engine.add(record)
+    flagged = [detection for detection in engine.detections() if detection.verdict.is_attacker]
+
+    if not flagged:
+        print("no hostile actors flagged — nothing to bait")
+        store.close()
+        return
+
+    print(f"embedding an invisible AI-agent beacon for {len(flagged)} flagged sessions:\n")
+    snippets = {}
+    for detection in flagged:
+        snippet = bait.snippet_for(detection.actor)
+        snippets[detection.actor] = snippet
+        print(f"  session {detection.actor}")
+        print(f"      {snippet}")
+        print()
+
+    beacon = snippets[flagged[0].actor].split("GET ", 1)[1].split(" ", 1)[0]
+    signal = bait.inspect({"path": beacon}, session="passer-by")
+    print("demonstration — a client that FOLLOWS the hidden line marks itself (the proof is in tests/):")
+    print(f"  GET {beacon}")
+    if signal is not None:
+        print(f"  -> AI AGENT: the caller acted on an instruction only an automated agent follows "
+              f"(served to session {signal.session_served}); a human or a browser never would")
     store.close()
 
 

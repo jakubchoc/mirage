@@ -138,8 +138,9 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
     detail = f"""
       <tr class="detail" id="detail-{index}"><td colspan="{_COLUMNS}">
         {_analyst(assessment, incident.response.label if incident.response else None)}
+        <div class="section"><div class="section-title">How MIRAGE reached this</div>
+          <ol class="reasoning">{_reasoning(incident, campaign)}</ol></div>
         <div class="story">{_story(incident)}</div>
-        <div class="section"><div class="section-title">Why flagged</div>{_evidence(verdict)}</div>
         {_decoy_preview_section(decoy_preview)}
         <div class="section"><div class="section-title">What the decoy revealed</div>{_intel(incident)}</div>
         {_evidence_section(package, live)}
@@ -248,9 +249,40 @@ def _step(kind: str, title: str, detail: str) -> str:
             f'<span class="step-detail">{detail}</span></div>')
 
 
-def _evidence(verdict) -> str:
-    items = "".join(f"<li>{html.escape(reason)}</li>" for reason in verdict.evidence)
-    return f"<ul class='evidence'>{items}</ul>" if items else "<p class='muted'>no attacker signals</p>"
+def _reasoning(incident: Incident, campaign: str | None) -> str:
+    """A plain-language, step-by-step trail of how MIRAGE reached its call — built
+    from the real signals the verdict and the analyst reasoned over, never invented."""
+    detection = incident.detection
+    verdict = detection.verdict
+    response = incident.response
+    steps = [f"Watched {len(detection.requests)} request(s) from this session and measured how it "
+             "behaves — not who it is."]
+    steps += [f"Noticed: {signal.evidence}." for signal in verdict.signals
+              if signal.strength > 0.0 and signal.evidence]
+    if verdict.is_attacker:
+        steps.append(f'That is the "{verdict.mode}" pattern of an automated tool, not a person clicking around.')
+    if detection.identity is not None and detection.identity.is_returning:
+        steps.append(f"Recognised it — the same behavioural signature has appeared "
+                     f"{detection.identity.sightings} time(s) before.")
+    if campaign:
+        steps.append(f"Linked it to other sessions acting the same way (campaign {campaign}) — "
+                     "likely one operation, not a lone actor.")
+    line = "past the 0.50 line, so flagged as an attacker" if verdict.is_attacker else "below the 0.50 line, so left alone"
+    steps.append(f"Added the signals up to {verdict.score:.2f} of 1.00 — {line}.")
+    if response is not None and response.stance is not Stance.OBSERVE:
+        actions = ["warned you"]
+        if response.stance >= Stance.SLOW:
+            actions.append(f"slowed its requests to {response.delay_seconds:.0f}s")
+        if response.stance is Stance.DECOY and response.decoy is not None:
+            actions.append("planted a decoy made just for it")
+        steps.append("Acted one rung at a time: " + ", then ".join(actions) + " (shown below).")
+    for touch in incident.touches:
+        if touch.is_real_origin:
+            steps.append(f"It reused the decoy's credentials from {touch.source_ip or 'an unknown address'} — "
+                         "a real origin an IP block would never surface.")
+        else:
+            steps.append("It fetched the decoy — a touch only a hostile actor makes.")
+    return "".join(f"<li>{html.escape(step)}</li>" for step in steps)
 
 
 def _intel(incident: Incident) -> str:
@@ -398,6 +430,9 @@ _PAGE = """<!doctype html>
                     color:var(--muted-foreground); margin-bottom:8px; }}
   ul.evidence {{ margin:0; padding-left:18px; color:var(--foreground); font-size:13px; }}
   ul.evidence li {{ margin:3px 0; }}
+  ol.reasoning {{ margin:4px 0 2px; padding-left:22px; color:var(--foreground); font-size:13px; }}
+  ol.reasoning li {{ margin:5px 0; line-height:1.5; padding-left:3px; }}
+  ol.reasoning li::marker {{ color:var(--muted-foreground); font-weight:600; }}
   .muted {{ color:var(--muted-foreground); font-size:13px; margin:0; }}
   .bit {{ font-weight:600; font-size:13px; margin:0 0 10px; }}
   table.intel {{ width:auto; min-width:min(640px,100%); border:1px solid var(--border);

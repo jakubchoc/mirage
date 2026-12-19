@@ -55,6 +55,18 @@ class ExportTests(unittest.TestCase):
         self.assertIn("python -m mirage evidence", page)
 
 
+class ReasoningTests(unittest.TestCase):
+    def test_card_shows_a_plain_step_by_step_trail(self):
+        page = render([_flagged()])
+        self.assertIn("How MIRAGE reached this", page)
+        self.assertIn("Watched 3 request(s)", page)
+        self.assertIn("Noticed:", page)
+        self.assertIn("past the 0.50 line", page)
+
+    def test_the_trail_includes_a_revealed_origin(self):
+        self.assertIn("credentials from 203.0.113.5", render([_flagged()]))
+
+
 class DecoyPreviewTests(unittest.TestCase):
     def test_the_card_previews_the_decoy_body(self):
         incident = _flagged()

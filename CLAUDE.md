@@ -70,6 +70,9 @@ python -m mirage watermark <logfile>
 
 # embed an invisible beacon an autonomous AI agent follows (marks itself)
 python -m mirage agentbait <logfile>
+
+# sit in front of the real app, weaving marks into its own responses (the edge seam)
+python -m mirage edge --upstream <app-url> --log requests.jsonl
 ```
 
 Unit tests (stdlib `unittest`, no pip) live in `tests/`; run `python -m unittest

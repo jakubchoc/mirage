@@ -1,0 +1,243 @@
+"""MIRAGE's edge shim — a thin reverse proxy that weaves deception into a real
+app's own responses and catches the attacker who reaches back.
+
+In a real deployment MIRAGE sits behind the edge (Cloudflare) in front of the
+defended app. This is that seam, runnable locally or behind a `cloudflared`
+tunnel. It forwards every request to the upstream app and passes the response
+through untouched — except that, for a session it decides to bait, it weaves
+per-session marks into the response: the agent beacon a human never sees
+(mirage.agentbait) and a watermarked reference to an internal endpoint
+(mirage.watermark). Marked responses are served `no-store`, so a shared cache
+never holds one session's marks — the central constraint in docs/watermarking.md.
+
+On the way in it inspects every request. A request that followed the beacon, or
+reused a mark minted for a *different* session, is the attacker tagging himself:
+we record it, stall him, and serve a bland body — never revealing the catch
+(silence is power, docs/deception.md §Ethos). Nothing runs on his machine, and
+the injection is a fast-path, keyed, deterministic act — the AI brain stays out
+of the request path.
+"""
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .agentbait import AgentBait, AgentSignal
+from .response import TARPIT_SECONDS
+from .watermark import Link, WatermarkSet, Watermarker
+
+DEFAULT_EDGE_HOST = "127.0.0.1"
+DEFAULT_EDGE_PORT = 8080
+
+_UPSTREAM_TIMEOUT = 15.0
+
+# A re-identified attacker is served a bland, normal-looking body; the catch is
+# recorded server-side and never shown to him.
+_NEUTRAL_BODY = b'{"status":"ok"}'
+
+# Headers that must not be copied verbatim between the two connections, plus the
+# ones urllib and we recompute ourselves.
+_DROP_REQUEST_HEADERS = frozenset(
+    {"host", "content-length", "connection", "keep-alive", "transfer-encoding",
+     "te", "trailer", "upgrade", "proxy-authenticate", "proxy-authorization", "accept-encoding"}
+)
+_DROP_RESPONSE_HEADERS = frozenset(
+    {"content-length", "content-encoding", "connection", "keep-alive",
+     "transfer-encoding", "te", "trailer", "upgrade"}
+)
+
+
+@dataclass
+class Proxied:
+    status: int
+    headers: list[tuple[str, str]]
+    body: bytes
+    delay_seconds: float = 0.0
+
+
+@dataclass
+class Edge:
+    """Forwards to an upstream app, weaving marks into baited sessions' responses
+    and catching the attacker who reuses a mark or follows the beacon."""
+
+    upstream: str
+    watermarker: Watermarker | None = None
+    agentbait: AgentBait | None = None
+    should_bait: Callable[[str], bool] = lambda session: True
+    tarpit_seconds: float = TARPIT_SECONDS
+    on_request: Callable[[dict], None] | None = None
+    links: list[Link] = field(default_factory=list)
+    agent_signals: list[AgentSignal] = field(default_factory=list)
+
+    def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
+        session = _session_key(request)
+        caught = self._inspect(request, session)
+        response = caught if caught is not None else self._maybe_inject(
+            self._forward(method, request, headers, body), session
+        )
+        self._log(request, method, response.status)
+        return response
+
+    def _inspect(self, request: dict, session: str) -> Proxied | None:
+        if self.agentbait is not None:
+            signal = self.agentbait.inspect(request, session)
+            if signal is not None:
+                self.agent_signals.append(signal)
+                return self._bland()
+        if self.watermarker is not None:
+            link = self.watermarker.inspect(request, session)
+            if link is not None:
+                self.links.append(link)
+                return self._bland()
+        return None
+
+    def _forward(self, method: str, request: dict, headers: dict[str, str], body: bytes) -> Proxied:
+        url = self.upstream.rstrip("/") + request["path"]
+        if request.get("query"):
+            url += "?" + request["query"]
+        forwarded = {name: value for name, value in headers.items()
+                     if name.lower() not in _DROP_REQUEST_HEADERS}
+        forwarded["Accept-Encoding"] = "identity"  # we rewrite the body, so never let it arrive compressed
+        proxy_request = urllib.request.Request(url, data=body or None, method=method, headers=forwarded)
+        try:
+            with urllib.request.urlopen(proxy_request, timeout=_UPSTREAM_TIMEOUT) as response:
+                return Proxied(response.status, _keep_response_headers(response.getheaders()), response.read())
+        except urllib.error.HTTPError as error:
+            return Proxied(error.code, _keep_response_headers(error.headers.items()), error.read())
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return Proxied(502, [("Content-Type", "text/plain; charset=utf-8")], b"bad gateway")
+
+    def _maybe_inject(self, response: Proxied, session: str) -> Proxied:
+        if response.status >= 400 or not self.should_bait(session):
+            return response
+        content_type = _header(response.headers, "content-type").lower()
+        if "text/html" in content_type:
+            body = self._inject_html(response.body, session)
+        elif "application/json" in content_type:
+            body = self._inject_json(response.body, session)
+        else:
+            return response
+        if body == response.body:
+            return response
+        headers = [(name, value) for name, value in response.headers if name.lower() != "cache-control"]
+        headers.append(("Cache-Control", "no-store"))
+        return Proxied(response.status, headers, body)
+
+    def _inject_html(self, body: bytes, session: str) -> bytes:
+        additions = []
+        if self.agentbait is not None:
+            additions.append(self.agentbait.snippet_for(session))
+        if self.watermarker is not None:
+            endpoint = _endpoint_mark(self.watermarker.surface_for(session))
+            if endpoint:
+                additions.append(f"<!-- internal api: {endpoint} -->")
+        if not additions:
+            return body
+        blob = ("\n" + "\n".join(additions) + "\n").encode("utf-8")
+        closing = b"</body>"
+        if closing in body:
+            return body.replace(closing, blob + closing, 1)
+        return body + blob
+
+    def _inject_json(self, body: bytes, session: str) -> bytes:
+        if self.watermarker is None:
+            return body
+        try:
+            document = json.loads(body)
+        except ValueError:
+            return body
+        if not isinstance(document, dict):
+            return body
+        reference = _reference_mark(self.watermarker.surface_for(session))
+        if reference and "_ref" not in document:
+            document["_ref"] = reference
+        return json.dumps(document).encode("utf-8")
+
+    def _bland(self) -> Proxied:
+        return Proxied(200, [("Content-Type", "application/json")], _NEUTRAL_BODY, self.tarpit_seconds)
+
+    def _log(self, request: dict, method: str, status: int) -> None:
+        if self.on_request is None:
+            return
+        self.on_request({**request, "method": method, "status": status})
+
+
+def _session_key(request: dict) -> str:
+    """One session. Behind Cloudflare the real client is in CF-Connecting-IP; a
+    real deployment keys on that plus a cookie and JA4. Here: CF ip, else cookie,
+    else the peer ip."""
+    return request.get("cf_ip") or request.get("cookie") or request.get("ip", "")
+
+
+def _endpoint_mark(surface: WatermarkSet) -> str:
+    return next((mark.artifact for mark in surface.marks if mark.slot == "api_endpoint"), "")
+
+
+def _reference_mark(surface: WatermarkSet) -> str:
+    return next((mark.token for mark in surface.marks if mark.slot == "api_param"), "")
+
+
+def _header(headers: list[tuple[str, str]], name: str) -> str:
+    return next((value for key, value in headers if key.lower() == name.lower()), "")
+
+
+def _keep_response_headers(headers) -> list[tuple[str, str]]:
+    return [(name, value) for name, value in headers if name.lower() not in _DROP_RESPONSE_HEADERS]
+
+
+def serve_edge(edge: Edge, host: str = DEFAULT_EDGE_HOST, port: int = DEFAULT_EDGE_PORT) -> None:
+    ThreadingHTTPServer((host, port), _make_handler(edge)).serve_forever()
+
+
+def _make_handler(edge: Edge) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:
+            self._serve("GET")
+
+        def do_HEAD(self) -> None:
+            self._serve("HEAD")
+
+        def do_POST(self) -> None:
+            self._serve("POST")
+
+        def _serve(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b""
+            response = edge.handle(self._request(body), method, dict(self.headers.items()), body)
+            if response.delay_seconds:
+                time.sleep(response.delay_seconds)
+            payload = b"" if method == "HEAD" else response.body
+            self.send_response(response.status)
+            for name, value in response.headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(response.body)))
+            self.end_headers()
+            if payload:
+                self.wfile.write(payload)
+
+        def _request(self, body: bytes) -> dict:
+            path, _, query = self.path.partition("?")
+            return {
+                "path": path,
+                "query": query,
+                "host": self.headers.get("Host", ""),
+                "cookie": self.headers.get("Cookie", ""),
+                "authorization": self.headers.get("Authorization", ""),
+                "body": body.decode("utf-8", "replace"),
+                "ip": self.client_address[0],
+                "cf_ip": self.headers.get("CF-Connecting-IP", ""),
+                "ua": self.headers.get("User-Agent", ""),
+                "ts": time.time(),
+            }
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    return Handler

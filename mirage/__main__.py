@@ -31,6 +31,7 @@ signal, not proof, see mirage/agentbait.py).
 from __future__ import annotations
 
 import argparse
+import json
 import threading
 import time
 from pathlib import Path
@@ -40,6 +41,7 @@ from .appmodel import learn
 from .brain import Analyst
 from .dashboard import render
 from .decoy import mint
+from .edge import DEFAULT_EDGE_HOST, DEFAULT_EDGE_PORT, Edge, serve_edge
 from .engine import DEFAULT_WINDOW, Engine
 from .fingerprint import extract_features
 from .ingest import read_all
@@ -102,6 +104,13 @@ def main() -> None:
     agentbait_cmd.add_argument("logfile")
     agentbait_cmd.add_argument("--db", default=None, help="beacon store path (default ~/.mirage/agentbait.db)")
 
+    edge_cmd = commands.add_parser("edge", help="reverse-proxy an app, weaving marks into its responses and catching reuse")
+    edge_cmd.add_argument("--upstream", required=True, help="the defended app's base URL, e.g. http://127.0.0.1:8099")
+    edge_cmd.add_argument("--host", default=DEFAULT_EDGE_HOST)
+    edge_cmd.add_argument("--port", type=int, default=DEFAULT_EDGE_PORT)
+    edge_cmd.add_argument("--learn", default=None, help="a prior log to profile the app from (shapes the marks)")
+    edge_cmd.add_argument("--log", default=None, help="write observed requests here (feeds scan/watch)")
+
     args = parser.parse_args()
     if args.command == "watch":
         _watch(args)
@@ -119,6 +128,8 @@ def main() -> None:
         _watermark(args)
     elif args.command == "agentbait":
         _agentbait(args)
+    elif args.command == "edge":
+        _edge(args)
     else:
         _remember(args)
 
@@ -347,6 +358,43 @@ def _agentbait(args: argparse.Namespace) -> None:
         print(f"  -> AI AGENT: the caller acted on an instruction only an automated agent follows "
               f"(served to session {signal.session_served}); a human or a browser never would")
     store.close()
+
+
+def _edge(args: argparse.Namespace) -> None:
+    app = learn(read_all(args.learn)) if args.learn else learn([])
+    secret = load_or_create()
+    edge = Edge(
+        upstream=args.upstream,
+        watermarker=Watermarker(app, secret, LinkageStore()),
+        agentbait=AgentBait(secret, LinkageStore(_AGENTBAIT_DB)),
+        on_request=_request_logger(args.log) if args.log else None,
+    )
+    print(f"MIRAGE edge — proxying {args.upstream} on http://{args.host}:{args.port}")
+    print("weaving the agent beacon + a watermarked endpoint into baited responses, served no-store.")
+    if args.log:
+        print(f"logging requests to {args.log} — `python -m mirage scan {args.log}` shows the fingerprint")
+    try:
+        serve_edge(edge, host=args.host, port=args.port)
+    except KeyboardInterrupt:
+        pass
+
+
+def _request_logger(path: str):
+    """Append each observed request to a JSONL log in the shape mirage.ingest reads."""
+    handle = open(path, "a", buffering=1, encoding="utf-8")
+
+    def log(request: dict) -> None:
+        full_path = request["path"] + (f"?{request['query']}" if request.get("query") else "")
+        handle.write(json.dumps({
+            "ts": request.get("ts", time.time()),
+            "src": request.get("cf_ip") or request.get("ip", ""),
+            "method": request.get("method", "GET"),
+            "path": full_path,
+            "status": request.get("status", 0),
+            "ua": request.get("ua", ""),
+        }) + "\n")
+
+    return log
 
 
 def _warm(engine: Engine, analyst: Analyst, interval: float = 5.0) -> None:

@@ -52,14 +52,15 @@ from clustering (segmentation is tested separately in `experiments/multi_ip`).
 - Synthetic, deterministic traffic. It exercises the decision logic, not real
   network variance.
 
-## Caveat on the attacker sample
+## Note on the attacker sample
 
-The SQL-injection actor uses SQL payloads because the detector catches those
-reliably; an XSS-dominant payload set scored 0.48 (just under the line) in a first
-pass. That is a detector-sensitivity limit, already noted in
-`mirage/` detector `RESULTS.md` ("subtle attacks still need richer signals"), not
-a gate limit — so the attacker here is a clear SQLi sweep, which is what the gate
-question needs.
+The injection actor uses SQL payloads — a clear SQLi sweep, which is what the gate
+question needs. An XSS-dominant set scored 0.48 (just under the line) in the first
+pass of this experiment; that exposed a detector gap, which prompted the payload
+matcher to be hardened (XSS event handlers and tags, `javascript:`, plus
+path-traversal and command-injection classes, matched after double URL-decoding).
+XSS of that shape is now detected, so the gap is closed; the SQLi actor is kept
+here simply as the unambiguous case.
 
 ## Reproduce
 

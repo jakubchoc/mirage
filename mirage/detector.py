@@ -11,8 +11,10 @@ reads claimed identity (User-Agent, IP), so the verdict survives a client that
 rotates its User-Agent or hides behind a VPN/Tor — exactly what ARTEX did.
 
 This is a deterministic v0. It is deliberately strong on enumeration/recon (the
-mode ARTEX mostly used) and catches obvious injection payloads; subtle,
-low-volume attacks still need richer signals. See RESULTS.md for the honest edge.
+mode ARTEX mostly used) and matches injection payloads by class — SQLi, XSS,
+path-traversal and (conservatively) command-injection — after decoding the path
+twice to defeat encoding. A subtle, low-volume attack of a single unusual shape
+can still slip the behavioural score; see RESULTS.md for the honest edge.
 """
 from __future__ import annotations
 
@@ -25,24 +27,66 @@ from .fingerprint import SENSITIVE_PATH, Request
 
 ATTACKER_THRESHOLD = 0.5
 
-# Obvious injection / traversal markers. The path is URL-decoded before matching
-# (see _injection_signals), so an attacker who encodes ' as %27 or a space as %20
-# gains nothing, and the patterns stay readable. A bare quote is NOT a marker: a
-# name like "O'Brien" is not an attack, so a quote counts only when it breaks out
-# into SQL syntax (' OR, '--, ';, '=). That keeps the signal strong enough for the
-# response ladder to weight it heavily without false positives.
-PAYLOAD_MARKER = re.compile(
+# Injection payloads, split by class so the evidence can name what it found. A
+# path is URL-decoded twice before matching (see _payload_classes), so an attacker
+# who encodes — or double-encodes — the payload gains nothing. A bare quote is NOT
+# a marker: a name like "O'Brien" is not an attack, so a quote counts only when it
+# breaks out into SQL syntax. The command-injection patterns stay deliberately
+# conservative (distinctive shell binaries and metacharacters only), because a URL
+# is full of innocent ';', '&' and '|' — precision over recall for that class.
+_SQLI = re.compile(
     r"""
-      ['"] \s* (\bor\b | \band\b | \bunion\b | \bselect\b | -- | \# | ; | = | \))  # quoted SQLi break-out
-    | \bunion\b \s+ \bselect\b              # UNION SELECT
-    | \bselect\b .+ \bfrom\b                # SELECT ... FROM
-    | \bor\b \s+ \d+ \s* = \s* \d+          # OR 1=1
-    | <script                               # XSS
-    | \.\./                                 # path traversal
-    | ;\s*-- | /\* | \bdrop\b \s+ \btable\b # stacked comment / DROP TABLE
+      ['"] \s* (\bor\b | \band\b | \bunion\b | \bselect\b | -- | \# | ; | = | \))  # quoted break-out
+    | \bunion\b \s+ (\ball\b \s+)? \bselect\b    # UNION [ALL] SELECT
+    | \bselect\b .+ \bfrom\b                      # SELECT ... FROM
+    | \bor\b \s+ \d+ \s* = \s* \d+                # OR 1=1
+    | \bdrop\b \s+ \btable\b                      # DROP TABLE
+    | \b(sleep|benchmark|pg_sleep) \s* \(         # time-based blind
+    | \bwaitfor\b \s+ \bdelay\b                   # time-based blind (MSSQL)
+    | \binformation_schema\b | \bxp_cmdshell\b    # schema probing / MSSQL RCE
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+_XSS = re.compile(
+    r"""
+      < \s* /? \s* (script|img|svg|iframe|body|object|embed|video|audio|details|marquee|form|input|style|link|meta|base|math)
+    | \b on[a-z]{3,} \s* =              # event handler: onerror= onload= onmouseover=
+    | javascript \s* :                  # javascript: URI
+    | \b data \s* : \s* text/html       # data: URI payload
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_TRAVERSAL = re.compile(
+    r"""
+      \.\. [\\/]                        # ../ or ..\
+    | /etc/ (passwd|shadow)             # unix secrets
+    | \b (boot|win) \. ini \b           # windows secrets
+    | /proc/self/ | \\windows\\         # process / windows paths
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_CMDI = re.compile(
+    r"""
+      [;|&`] \s* (wget|curl|netcat|bash|ping|nslookup|powershell|whoami|uname|/bin/)\b  # metachar + distinctive binary
+    | \$ \(                             # $(...) command substitution
+    | ` [^`]+ `                         # `command`
+    | \|\|                              # || command chaining
+    | \b netcat?\b .+ \b-e\b            # nc -e / netcat -e
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+_PAYLOAD_CLASSES = (("SQLi", _SQLI), ("XSS", _XSS),
+                    ("path-traversal", _TRAVERSAL), ("command-injection", _CMDI))
+
+
+def _decode(path: str) -> str:
+    """Decode twice, to defeat double-encoding (%2527 -> %27 -> ')."""
+    return unquote(unquote(path))
+
+
+def _payload_classes(path: str) -> set[str]:
+    decoded = _decode(path)
+    return {name for name, pattern in _PAYLOAD_CLASSES if pattern.search(decoded)}
 
 
 @dataclass(frozen=True)
@@ -70,7 +114,6 @@ class Verdict:
 # flag is a possible false positive and is held at WARN for a human to review
 # (the false-positive gate — see response.py and verifier.py).
 CONFIDENT_SCORE = 0.70
-_PAYLOAD_MARKERS = ("payload", "sqli", "xss", "injection", "traversal")
 
 
 def verdict_confidently_hostile(verdict: Verdict) -> bool:
@@ -79,8 +122,10 @@ def verdict_confidently_hostile(verdict: Verdict) -> bool:
 
 
 def has_attack_payload(verdict: Verdict) -> bool:
-    return any(marker in signal.evidence.lower()
-               for signal in verdict.signals for marker in _PAYLOAD_MARKERS)
+    """A real injection payload was observed — judged on signal strength, not on
+    the evidence text, so it stays true to what was actually matched."""
+    return any(signal.name == "injection_payloads" and signal.strength > 0.0
+               for signal in verdict.signals)
 
 
 def classify(requests: list[Request]) -> Verdict:
@@ -116,11 +161,14 @@ def _recon_signals(requests: list[Request]) -> tuple[Signal, ...]:
 
 
 def _injection_signals(requests: list[Request]) -> tuple[Signal, ...]:
-    payloads = _fraction(PAYLOAD_MARKER.search(unquote(request.path)) for request in requests)
+    hits = [_payload_classes(request.path) for request in requests]
+    payloads = _fraction(bool(classes) for classes in hits)
+    found = sorted(set().union(*hits)) if hits else []
+    detail = ", ".join(found) if found else "none"
     pace = _automation_pace(requests)
     return (
         Signal("injection_payloads", payloads,
-               f"{payloads:.0%} of requests carried injection/traversal payloads (SQLi/XSS/path-traversal)"),
+               f"{payloads:.0%} of requests carried injection payloads ({detail})"),
         Signal("automation_pace", pace,
                f"median {_median_gap(requests) * 1000:.0f} ms between requests — machine pace, not human"),
     )

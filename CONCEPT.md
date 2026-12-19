@@ -2,13 +2,18 @@
 
 **An open-source, self-hosted autonomous blue-team defender.**
 
-It fights attackers by their **behavior, not their identity**: behavioral
-fingerprinting + deception + an autonomous AI brain. Think of it as the **blue
-sibling of [ARTEX](https://github.com/jakubchoc/ARTEX)** (autonomous red team) —
-same spirit, opposite side: OSS, self-hosted, bring-your-own-LLM.
+It doesn't chase an attacker's identity — it **marks** him: behavioral
+fingerprinting routes *who* is worth a decoy, a keyed decoy token re-identifies
+him across IP/VPN/Tor, and an autonomous AI brain reasons over the incident.
+Think of it as the **blue sibling of [ARTEX](https://github.com/jakubchoc/ARTEX)**
+(autonomous red team) — same spirit, opposite side: OSS, self-hosted,
+bring-your-own-LLM.
 
-> Status: **concept only.** No code yet. This document is the thing we agree on
-> before writing anything. The "What it does" section is **still being expanded.**
+> Status: **all three pillars now have running code** in [`mirage/`](mirage/) —
+> the detection spine, keyed deception with delivery, and an advisory AI brain.
+> This document is the original concept; see the [README](README.md) and
+> `CLAUDE.md` for the current state and the reframed thesis (the mark proves
+> identity; the fingerprint only routes).
 
 ---
 

@@ -71,6 +71,9 @@ target. MIRAGE flagged its recon by behaviour, and ARTEX followed MIRAGE's
 human-invisible agent beacon, marking itself as an automated attacker. A first
 proof that both mechanisms fire against a real autonomous adversary — with the
 honest limits (single NAT'd IP, unguarded agent, small sample) in the write-up.
+Delivery was also validated through a real Cloudflare edge: marks woven into the
+app's own responses by `mirage edge` survive CF transport and, served `no-store`,
+are never shared-cached (`CF-Cache-Status: DYNAMIC`).
 
 - Full concept and roadmap: [`CONCEPT.md`](CONCEPT.md)
 

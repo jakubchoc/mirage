@@ -84,3 +84,34 @@ python experiments/duel/duel_target.py cap.jsonl find.jsonl 0.0.0.0 8099
 python -m mirage scan cap.jsonl report.html   # behavioral verdicts
 cat find.jsonl                                 # agents that followed the beacon
 ```
+
+## Through a real Cloudflare edge
+
+In production MIRAGE does not run the app — it sits in front of it. `mirage.edge`
+is that seam: a thin reverse proxy that weaves per-session marks into the defended
+app's own responses. To confirm the marks survive a real CDN (not just localhost),
+the chain was run behind a `cloudflared` quick tunnel — genuine Cloudflare
+transport, the same method as Gate 9:
+
+```
+cloudflared  ──>  MIRAGE edge  ──>  clean upstream app
+(trycloudflare.com)    :8080             :8099
+```
+
+A request fetched through the public Cloudflare URL returned the upstream's real
+page with the agent beacon and a watermarked internal-endpoint reference woven in:
+
+- `Server: cloudflare`, `CF-Ray: …-PRG` — the response really traversed Cloudflare.
+- `CF-Cache-Status: DYNAMIC` — because the marked body is served `Cache-Control:
+  no-store`, Cloudflare did **not** cache it. This is the central watermarking-v0
+  constraint (never let a shared cache hold one session's marks) confirmed against
+  a real CDN, not just asserted.
+- Following the injected beacon through Cloudflare returned the bland
+  `{"status":"ok"}`; the edge caught it and the upstream never saw the beacon path.
+
+Honest limit: a quick tunnel has no WAF, bot-management, or caching rules, so this
+proves CF *transport* preserves the marks and the no-store contract — not how a
+full Cloudflare zone with caching or a WAF enabled would behave (unchanged from
+Gate 9). Reproduce: `python -m mirage edge --upstream <app-url>` behind
+`cloudflared tunnel --url http://127.0.0.1:8080`.
+

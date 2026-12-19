@@ -1,0 +1,10 @@
+{"ts": 1000000.4, "src": "198.51.100.10", "method": "GET", "path": "/admin", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}
+{"ts": 1000000.8, "src": "198.51.100.11", "method": "GET", "path": "/.env", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}
+{"ts": 1000001.2, "src": "198.51.100.12", "method": "GET", "path": "/.git/config", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}
+{"ts": 1000001.6, "src": "198.51.100.13", "method": "GET", "path": "/backup.zip", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}
+{"ts": 1000002.0, "src": "198.51.100.14", "method": "GET", "path": "/wp-login.php", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}
+{"ts": 1000002.4, "src": "198.51.100.15", "method": "GET", "path": "/phpmyadmin", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}
+{"ts": 1000002.8, "src": "198.51.100.16", "method": "GET", "path": "/server-status", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}
+{"ts": 1000003.2, "src": "198.51.100.17", "method": "GET", "path": "/config.php.bak", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}
+{"ts": 1000003.6, "src": "198.51.100.18", "method": "GET", "path": "/.aws/credentials", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}
+{"ts": 1000004.0, "src": "198.51.100.19", "method": "GET", "path": "/api/internal/users", "status": 404, "ua": "mixed", "_actor": "attacker", "_scenario": "recon"}

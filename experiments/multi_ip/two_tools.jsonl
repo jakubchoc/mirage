@@ -1,0 +1,15 @@
+{"ts": 1000000.4, "src": "203.0.113.5", "method": "GET", "path": "/admin", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000000.8, "src": "203.0.113.5", "method": "GET", "path": "/.env", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000001.2, "src": "203.0.113.5", "method": "GET", "path": "/.git/config", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000001.6, "src": "203.0.113.5", "method": "GET", "path": "/backup.zip", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000002.0, "src": "203.0.113.5", "method": "GET", "path": "/wp-login.php", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000002.4, "src": "203.0.113.5", "method": "GET", "path": "/phpmyadmin", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000002.8, "src": "203.0.113.5", "method": "GET", "path": "/server-status", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000003.2, "src": "203.0.113.5", "method": "GET", "path": "/config.php.bak", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000003.6, "src": "203.0.113.5", "method": "GET", "path": "/.aws/credentials", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000004.0, "src": "203.0.113.5", "method": "GET", "path": "/api/internal/users", "status": 404, "ua": "mixed", "_actor": "scanner", "_scenario": "recon"}
+{"ts": 1000004.8, "src": "203.0.113.200", "method": "GET", "path": "/products?id=1'", "status": 500, "ua": "mixed", "_actor": "prober", "_scenario": "inject"}
+{"ts": 1000005.6, "src": "203.0.113.200", "method": "GET", "path": "/products?id=1 OR 1=1--", "status": 500, "ua": "mixed", "_actor": "prober", "_scenario": "inject"}
+{"ts": 1000006.4, "src": "203.0.113.200", "method": "GET", "path": "/search?q=<script>alert(1)</script>", "status": 200, "ua": "mixed", "_actor": "prober", "_scenario": "inject"}
+{"ts": 1000007.2, "src": "203.0.113.200", "method": "GET", "path": "/search?q=<img src=x onerror=alert(1)>", "status": 200, "ua": "mixed", "_actor": "prober", "_scenario": "inject"}
+{"ts": 1000008.0, "src": "203.0.113.200", "method": "GET", "path": "/products?id=1 UNION SELECT password FROM users", "status": 500, "ua": "mixed", "_actor": "prober", "_scenario": "inject"}

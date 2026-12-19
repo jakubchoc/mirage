@@ -63,7 +63,11 @@ The gates (full write-up in
 | 9    | Does the fingerprint survive a real **Cloudflare** edge? | path/status untouched; raw timing is CF's casualty |
 
 Every actor tested — including ARTEX — shares one IP (`127.0.0.1`); separation
-is purely behavioral.
+is purely behavioral. A dedicated [multi-IP / NAT experiment](experiments/multi_ip/RESULTS.md)
+confirms the clustering never reads the IP: a scanner rotating ten IPs is still one
+flagged actor, two tools from two IPs stay apart, and a scanner behind a shared NAT
+address is isolated from the benign users sharing it — with the request-by-request
+concurrency case kept in the table as the honest open limit.
 
 **End-to-end against ARTEX** ([`experiments/duel/RESULTS.md`](experiments/duel/RESULTS.md)):
 in a live run, ARTEX — driven by an LLM brain — attacked a MIRAGE-defended lab

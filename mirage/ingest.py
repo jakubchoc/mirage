@@ -13,15 +13,20 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from collections.abc import Callable, Iterator
 
 Record = dict
 Parser = Callable[[str], "Record | None"]
 
+STDIN = "-"
+
 
 def read_all(path: str, parse: Parser = None) -> list[Record]:
     parse = parse or _parse
+    if path == STDIN:
+        return [record for record in (parse(line) for line in sys.stdin) if record is not None]
     with open(path, encoding="utf-8") as handle:
         return [record for record in (parse(line) for line in handle) if record is not None]
 
@@ -38,6 +43,9 @@ def follow(path: str, from_start: bool = True, poll_seconds: float = 0.5,
     through the same follower.
     """
     parse = parse or _parse
+    if path == STDIN:
+        yield from _follow_stdin(parse)
+        return
     _await_file(path, poll_seconds)
     with open(path, encoding="utf-8") as handle:
         if not from_start:
@@ -55,6 +63,19 @@ def follow(path: str, from_start: bool = True, poll_seconds: float = 0.5,
             pending = ""
             if record is not None:
                 yield record
+
+
+def _follow_stdin(parse: Parser) -> Iterator[Record]:
+    """Stream records piped in on stdin — the universal intake. Whatever ships the
+    log (tail -f, kubectl logs, ssh, a log forwarder) becomes MIRAGE's source, so
+    no architecture needs its own integration. Ends when the pipe closes (EOF)."""
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return
+        record = parse(line)
+        if record is not None:
+            yield record
 
 
 def _await_file(path: str, poll_seconds: float) -> None:

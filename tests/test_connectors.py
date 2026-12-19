@@ -8,7 +8,9 @@ Grouping must partition by the key while the verdict still reads behavior alone.
 import unittest
 from datetime import datetime, timezone
 
-from mirage.connectors import GROUP_FIELDS, group_field, parser
+from mirage.connectors import (
+    GROUP_FIELDS, AutoParser, field_parser, group_field, parse_fields_arg, parser,
+)
 from mirage.engine import detect
 
 NGINX = ('203.0.113.7 - - [10/Oct/2000:13:55:36 -0700] '
@@ -67,6 +69,69 @@ class GenericJsonParserTest(unittest.TestCase):
 
     def test_missing_path_is_skipped(self):
         self.assertIsNone(self.parse('{"ts":1.0,"status":200}'))
+
+
+TRAEFIK = ('{"RequestPath":"/admin","DownstreamStatus":403,"ClientHost":"192.0.2.5",'
+           '"StartUTC":"2021-01-01T00:00:00Z","RequestMethod":"GET",'
+           '"request_User-Agent":"nikto/2.5"}')
+
+CLF = '198.51.100.9 - - [10/Oct/2000:13:55:36 -0700] "GET /x HTTP/1.1" 200 2326'
+
+
+class TraefikParserTest(unittest.TestCase):
+    def test_fields(self):
+        record = parser("traefik")(TRAEFIK)
+        self.assertEqual(record["path"], "/admin")
+        self.assertEqual(record["status"], 403)
+        self.assertEqual(record["src"], "192.0.2.5")
+        self.assertEqual(record["method"], "GET")
+        self.assertEqual(record["ua"], "nikto/2.5")
+
+
+class ClfParserTest(unittest.TestCase):
+    def test_fields(self):
+        record = parser("clf")(CLF)
+        self.assertEqual(record["path"], "/x")
+        self.assertEqual(record["status"], 200)
+        self.assertEqual(record["src"], "198.51.100.9")
+        self.assertEqual(record["ua"], "")
+
+
+class AutoDetectTest(unittest.TestCase):
+    def test_locks_onto_each_format(self):
+        cases = {
+            '{"ts":1.0,"path":"/x","status":200}': "jsonl",
+            CADDY: "caddy",
+            TRAEFIK: "traefik",
+            '{"time":1.0,"uri":"/x","status_code":200}': "json",
+            NGINX: "nginx",
+            CLF: "clf",
+        }
+        for line, expected in cases.items():
+            auto = AutoParser()
+            self.assertIsNotNone(auto(line), expected)
+            self.assertEqual(auto.chosen, expected)
+
+    def test_choice_sticks_across_lines(self):
+        auto = AutoParser()
+        auto(NGINX)
+        self.assertEqual(auto.chosen, "nginx")
+        # a later unparseable line is skipped, the format does not flip
+        self.assertIsNone(auto("garbage"))
+        self.assertEqual(auto.chosen, "nginx")
+
+
+class FieldMapTest(unittest.TestCase):
+    def test_custom_and_nested_field_map(self):
+        mapping = parse_fields_arg("path=request.uri,status=sc-status,ip=ClientHost,ts=time")
+        parse = field_parser(mapping)
+        line = ('{"time":1609459200,"sc-status":"500","ClientHost":"203.0.113.4:40",'
+                '"request":{"uri":"/pay"}}')
+        record = parse(line)
+        self.assertEqual(record["path"], "/pay")
+        self.assertEqual(record["status"], 500)
+        self.assertEqual(record["src"], "203.0.113.4")
+        self.assertEqual(record["ts"], 1609459200.0)
 
 
 class GroupFieldTest(unittest.TestCase):

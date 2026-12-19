@@ -14,11 +14,15 @@ stable and separable, the unlabeled pipeline works, and it survives a real
 Cloudflare edge. First product code now lives in **`mirage/`** — the running
 detection spine (pillar 1 made runnable): ingest a live log → cluster by
 behavior → explained verdict → live console. `connectors.py` reads a real
-server's access log (nginx/Apache combined, Caddy JSON, a permissive generic
-JSON) into the same record stream, and — for live interleaved traffic — groups
-candidate sessions by client IP before the behavioral segmenter runs within each
-(the IP only GROUPS; the verdict still reads behavior). Wired into `watch`/`scan`
-via `--format` and `--group-by`; the lab stays JSONL with no grouping. Deception (pillar 2, designed in
+server's access log into the same record stream — a universal intake in three
+layers: read from a file **or stdin** (`-`, so any log shipper is the source);
+**auto-detect** the format (`--format auto`, the default) across nginx/clf/caddy/
+traefik/json/jsonl; and an escape hatch (`--fields path=…,status=…,ip=…,ts=…`,
+dotted for nested) for a log whose field names nothing knows. `mirage connect
+<log>` previews what it parses before you watch. For live interleaved traffic it
+groups candidate sessions by client IP before the behavioral segmenter runs
+within each (the IP only GROUPS; the verdict still reads behavior). Wired into
+`watch`/`scan` via `--format`/`--fields`/`--group-by`; the lab stays native JSONL. Deception (pillar 2, designed in
 `docs/deception.md`) has begun: `appmodel.py` learns the defended app, and
 `decoy.py` mints an app-native, per-install-keyed decoy per flagged actor, and
 `mimicry.py` fills it with believable content — LLM-generated when a backend is

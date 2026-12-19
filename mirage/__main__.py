@@ -2,6 +2,7 @@
 
     python -m mirage watch <logfile>   follow a live request log, serve the console
     python -m mirage scan  <logfile>   classify a finished log once, write an HTML report
+    python -m mirage connect <logfile> preview how a log parses before watching it
     python -m mirage learn <logfile>   profile the defended app from its own traffic
     python -m mirage decoy <logfile>   mint a keyed decoy for each flagged actor
     python -m mirage remember <logfile> recognize actors seen before, remember new ones
@@ -32,8 +33,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import evidence
@@ -41,7 +44,10 @@ from .agentbait import BEACON_ROOT, AgentBait
 from .appmodel import learn
 from .brain import Analyst, assess
 from .campaign import context_by_actor
-from .connectors import GROUP_FIELDS, group_field, parser
+from .connectors import (
+    FORMATS, GROUP_FIELDS, RECORD_FIELDS, AutoParser,
+    field_parser, group_field, parse_fields_arg, parser,
+)
 from .dashboard import render
 from .decoy import mint
 from .edge import DEFAULT_EDGE_HOST, DEFAULT_EDGE_PORT, Edge, serve_edge
@@ -80,6 +86,11 @@ def main() -> None:
     scan.add_argument("logfile")
     scan.add_argument("output", nargs="?", default="mirage.html")
     _add_source_options(scan)
+
+    connect = commands.add_parser("connect", help="preview how MIRAGE reads a log before watching it")
+    connect.add_argument("logfile")
+    connect.add_argument("--sample", type=int, default=50, help="lines to sample (default 50)")
+    _add_source_options(connect)
 
     learn_cmd = commands.add_parser("learn", help="profile the defended app from its traffic")
     learn_cmd.add_argument("logfile")
@@ -126,6 +137,8 @@ def main() -> None:
         _watch(args)
     elif args.command == "scan":
         _scan(args)
+    elif args.command == "connect":
+        _connect(args)
     elif args.command == "learn":
         _learn(args)
     elif args.command == "decoy":
@@ -147,17 +160,31 @@ def main() -> None:
 
 
 def _add_source_options(command: argparse.ArgumentParser) -> None:
-    """Point MIRAGE at a real server's log: its format, and how to group actors."""
-    command.add_argument("--format", default="jsonl", choices=("jsonl", "nginx", "caddy", "json"),
-                         help="access-log format (default MIRAGE's own jsonl)")
+    """Point MIRAGE at any server's log: a logfile path or - for stdin, the
+    format (auto-detected by default), and how to group actors."""
+    command.add_argument("--format", default="auto", choices=FORMATS,
+                         help="access-log format; auto sniffs it (default). "
+                              "built in: jsonl, nginx, clf, caddy, traefik, json")
+    command.add_argument("--fields", default=None, metavar="MAP",
+                         help="map a custom JSON log, e.g. "
+                              "path=request.uri,status=sc-status,ip=ClientHost,ts=time")
     command.add_argument("--group-by", default="none", choices=tuple(GROUP_FIELDS),
                          help="group interleaved requests into candidate actors by ip, "
                               "cookie, or none (default); the key only groups, the verdict reads behavior")
 
 
+def _parse_for(args: argparse.Namespace):
+    """The line parser these source options ask for: a custom field map wins,
+    otherwise the named/auto format (None = MIRAGE's native JSONL)."""
+    if args.fields:
+        return field_parser(parse_fields_arg(args.fields))
+    return parser(args.format)
+
+
 def _watch(args: argparse.Namespace) -> None:
-    parse = parser(args.format)
-    responder = _responder(_safe_read(args.logfile, parse))
+    parse = _parse_for(args)
+    prior = [] if args.logfile == "-" else _safe_read(args.logfile, parse)
+    responder = _responder(prior)
     engine = Engine(window=args.window, memory=_known_actors(), responder=responder,
                     tripwire=Tripwire(), group_by=group_field(args.group_by))
     threading.Thread(
@@ -179,7 +206,7 @@ def _watch(args: argparse.Namespace) -> None:
 
 
 def _scan(args: argparse.Namespace) -> None:
-    records = read_all(args.logfile, parser(args.format))
+    records = read_all(args.logfile, _parse_for(args))
     responder = _responder(records)
     engine = Engine(memory=_known_actors(), responder=responder, tripwire=Tripwire(),
                     group_by=group_field(args.group_by))
@@ -204,6 +231,79 @@ def _scan(args: argparse.Namespace) -> None:
                             decoy_previews=previews, verifications=verdicts))
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     print(f"wrote {args.output}: {len(incidents)} actors discovered, {flagged} flagged attacker")
+
+
+def _connect(args: argparse.Namespace) -> None:
+    """Show how MIRAGE reads a log — detected format, parsed fields, a sample —
+    so connecting any source is an intuitive confirmation, not a guess at flags."""
+    parse = _parse_for(args)
+    lines = _sample_lines(args.logfile, args.sample)
+    parsed = [record for record in (parse(line) for line in lines) if record is not None]
+
+    print(f"source:  {args.logfile}")
+    print(f"format:  {_detected_format(args, parse)}")
+    print(f"parsed:  {len(parsed)}/{len(lines)} sampled lines")
+    if not parsed:
+        print("\nNothing parsed. Try a specific --format, or map a custom JSON log with")
+        print("  --fields path=...,status=...,ip=...,ts=...   (see `python -m mirage connect -h`)")
+        if lines:
+            print(f"\nfirst raw line:\n  {lines[0].strip()[:200]}")
+        return
+
+    example = parsed[0]
+    print("\nreading each request as:")
+    print(f"  ts      {example['ts']}  ({_when(example['ts'])})")
+    for field in ("method", "path", "status", "src", "ua"):
+        print(f"  {field:7} {example.get(field, '')!r}")
+
+    distinct = {record.get("src", "") for record in parsed} - {""}
+    print(f"\nclient IPs in sample: {len(distinct)}")
+    if len(distinct) <= 1:
+        print("  only one client address — if this is behind a proxy/CDN, log the real")
+        print("  client IP (CF-Connecting-IP / first X-Forwarded-For) or --group-by ip")
+        print("  collapses every visitor into one group.")
+
+    print("\nlooks right? watch it live with:")
+    print(f"  {_watch_command(args, suggest_grouping=len(distinct) >= 2)}")
+
+
+def _sample_lines(path: str, limit: int) -> list[str]:
+    source = sys.stdin if path == "-" else open(path, encoding="utf-8")
+    try:
+        lines = []
+        for line in source:
+            if line.strip():
+                lines.append(line)
+            if len(lines) >= limit:
+                break
+        return lines
+    finally:
+        if source is not sys.stdin:
+            source.close()
+
+
+def _detected_format(args: argparse.Namespace, parse) -> str:
+    if args.fields:
+        return "custom field map"
+    if isinstance(parse, AutoParser):
+        return f"auto -> {parse.chosen}" if parse.chosen else "auto (undetected)"
+    return args.format
+
+
+def _when(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _watch_command(args: argparse.Namespace, suggest_grouping: bool) -> str:
+    parts = ["python -m mirage watch", args.logfile]
+    if args.fields:
+        parts.append(f'--fields {args.fields}')
+    elif args.format != "auto":
+        parts.append(f"--format {args.format}")
+    group = "ip" if suggest_grouping and args.group_by == "none" else args.group_by
+    if group != "none":
+        parts.append(f"--group-by {group}")
+    return " ".join(parts)
 
 
 def _learn(args: argparse.Namespace) -> None:

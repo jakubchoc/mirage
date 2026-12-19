@@ -126,6 +126,9 @@ python -m mirage watch <logfile>
 # classify a finished log once and write an HTML report
 python -m mirage scan <logfile> report.html
 
+# preview how MIRAGE reads a log (format, fields, sample) before watching it
+python -m mirage connect <logfile>
+
 # profile the defended app from its own traffic (feeds deception)
 python -m mirage learn <logfile>
 
@@ -154,16 +157,36 @@ python -m mirage edge --upstream http://127.0.0.1:8099 --log requests.jsonl
 python -m mirage evidence <logfile>
 ```
 
-### Point it at a real server's log
-`watch` and `scan` read MIRAGE's own JSONL by default, but a connector translates
-a real access log into the same stream — nothing downstream changes:
+### Point it at any server — the universal intake
+A connector translates a real access log into MIRAGE's stream; nothing downstream
+changes. The design is "ready for any architecture" in three layers:
+
+**1. Read from anywhere.** `watch`/`scan` take a file path *or* `-` for stdin, so
+whatever already ships your logs becomes the source — no per-system integration:
 
 ```bash
-# follow a live nginx (or Apache combined) access log, grouping visitors by IP
-python -m mirage watch /var/log/nginx/access.log --format nginx --group-by ip
+tail -f /var/log/nginx/access.log | python -m mirage watch -   # a VPS
+kubectl logs -f deploy/ingress     | python -m mirage watch -   # Kubernetes
+ssh pi 'tail -f traefik.log'       | python -m mirage watch -   # a home Pi behind Cloudflare
+```
 
-# formats: jsonl (default) · nginx · caddy (structured JSON) · json (permissive mapper)
-python -m mirage scan access.log report.html --format nginx --group-by ip
+**2. The format detects itself.** `--format auto` (the default) sniffs the stream.
+Built in: `jsonl` (native) · `nginx`/`clf` (plain text) · `caddy` · `traefik`
+(k3s/Kubernetes ingress) · `json` (permissive mapper). For a log whose field
+names nothing knows, map them — no code:
+
+```bash
+python -m mirage watch - --fields path=request.uri,status=sc-status,ip=ClientHost,ts=time
+```
+
+**3. Confirm, don't guess.** `connect` samples a log and shows exactly what it
+reads, then prints the command to run:
+
+```bash
+python -m mirage connect /var/log/nginx/access.log
+#   format:  auto -> nginx     parsed: 50/50 sampled lines
+#   reading each request as:  path '/admin/config'  status 404  src '198.51.100.23' …
+#   looks right? watch it live with:  python -m mirage watch … --group-by ip
 ```
 
 Live traffic interleaves many visitors request by request, so `--group-by ip`
@@ -172,7 +195,8 @@ runs within each — the IP only **groups**, the verdict still reads behavior al
 Grouping turns a diluted miss into a clean flag while leaving a real browser
 untouched ([`experiments/interleaved/RESULTS.md`](experiments/interleaved/RESULTS.md)).
 Behind a CDN/proxy, log the real client IP (`CF-Connecting-IP` / first
-`X-Forwarded-For` hop) or every visitor collapses into one group.
+`X-Forwarded-For` hop) or every visitor collapses into one group — `connect` warns
+when it sees only one.
 
 Or run it in front of your app with one command — see [DEPLOY.md](DEPLOY.md):
 
@@ -224,8 +248,8 @@ docs/
   watermarking.md       recon->exploit linkage design + honest prior art
   prior-art.md          where MIRAGE sits vs Thinkst, F5 Shape, deception grids, LLM-agent honeypots
 mirage/                 the detection spine (pillar 1, runnable)
-  ingest.py             read a request stream (batch or live tail), pluggable line parser
-  connectors.py         translate a real access log (nginx/caddy/json) into the stream; group by IP
+  ingest.py             read a request stream (file, stdin, or live tail), pluggable line parser
+  connectors.py         universal intake: auto-detect nginx/clf/caddy/traefik/json, field-map escape hatch, group by IP
   cluster.py            behavioral clustering: recover actors from the stream
   fingerprint.py        behavioral feature vectors + weighted distance
   detector.py           actor -> {is_attacker, score, mode, evidence}

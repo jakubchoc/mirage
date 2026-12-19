@@ -1,0 +1,71 @@
+"""Knowledge watermarking links an exploit back to the recon that leaked the mark.
+
+The proof the design turns on (docs/watermarking.md): a mark minted for recon
+session A, reused by a different session B, links B to A — while the same session
+reusing its own mark, or benign traffic carrying no mark, never links.
+"""
+import tempfile
+import unittest
+from pathlib import Path
+
+from mirage.appmodel import learn
+from mirage.watermark import LinkageStore, Watermarker
+
+SECRET = b"\x01" * 32
+OTHER_SECRET = b"\x02" * 32
+
+
+def app_model():
+    records = [
+        {"path": "/api/products", "status": 200},
+        {"path": "/api/orders", "status": 200},
+        {"path": "/internal/health", "status": 200},
+    ]
+    return learn(records)
+
+
+class WatermarkTest(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.store = LinkageStore(Path(self._dir.name) / "watermarks.db")
+        self.marker = Watermarker(app_model(), SECRET, self.store)
+
+    def tearDown(self):
+        self.store.close()
+        self._dir.cleanup()
+
+    def test_surface_is_deterministic_per_session(self):
+        self.assertEqual(self.marker.surface_for("A").tokens(),
+                         self.marker.surface_for("A").tokens())
+
+    def test_different_sessions_get_disjoint_marks(self):
+        self.assertTrue(self.marker.surface_for("A").tokens().isdisjoint(
+                        self.marker.surface_for("B").tokens()))
+
+    def test_exploit_reusing_recon_mark_links_back(self):
+        recon = self.marker.surface_for("recon-A")
+        endpoint = next(m for m in recon.marks if m.slot == "api_endpoint")
+        exploit = {"path": endpoint.artifact, "host": "tor-exit.example"}
+        link = self.marker.inspect(exploit, session="exploit-B")
+        self.assertIsNotNone(link)
+        self.assertEqual(link.recon_session, "recon-A")
+        self.assertEqual(link.exploit_session, "exploit-B")
+        self.assertEqual(link.slot, "api_endpoint")
+
+    def test_same_session_reusing_its_own_mark_is_not_a_link(self):
+        recon = self.marker.surface_for("A")
+        token = next(iter(recon.tokens()))
+        self.assertIsNone(self.marker.inspect({"path": f"/x/{token}"}, session="A"))
+
+    def test_benign_request_without_a_mark_does_not_link(self):
+        self.marker.surface_for("A")
+        self.assertIsNone(self.marker.inspect({"path": "/api/products?page=2"}, session="Z"))
+
+    def test_marks_do_not_carry_across_installs(self):
+        other = Watermarker(app_model(), OTHER_SECRET, self.store)
+        self.assertTrue(self.marker.surface_for("A").tokens().isdisjoint(
+                        other.surface_for("A").tokens()))
+
+
+if __name__ == "__main__":
+    unittest.main()

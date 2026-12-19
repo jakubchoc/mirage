@@ -7,6 +7,7 @@
     python -m mirage remember <logfile> recognize actors seen before, remember new ones
     python -m mirage respond <logfile> decide the graded response per actor
     python -m mirage trap <logfile>    serve the decoy surface + console, catch real bites
+    python -m mirage watermark <logfile> mint a per-session recon watermark; link recon to exploit
 
 watch is the running defender: it tails the log, keeps a rolling window, and
 serves a self-refreshing console on localhost. scan is the one-shot equivalent
@@ -18,7 +19,10 @@ that outlives the window: each detected actor is matched against the persistent
 store and reported as returning or new. respond turns each verdict into a graded
 directive — warn the operator, slow the attacker, or route him to a decoy. trap
 stands up the decoy surface (the fake service) next to the console, so a real
-hit on a decoy is caught and shown — delivery end to end.
+hit on a decoy is caught and shown — delivery end to end. watermark mints each
+flagged session a recon-only, keyed surface (docs/watermarking.md): when a later
+request reuses a mark minted for another session, the two are the same actor —
+recon linked to exploit across IP/VPN/Tor.
 """
 from __future__ import annotations
 
@@ -41,6 +45,7 @@ from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
 from .trap import DEFAULT_TRAP_PORT, Trap, serve_trap
 from .tripwire import Tripwire
+from .watermark import LinkageStore, Watermarker
 
 
 def main() -> None:
@@ -81,6 +86,10 @@ def main() -> None:
     trap_cmd.add_argument("--port", type=int, default=DEFAULT_PORT, help="operator console port")
     trap_cmd.add_argument("--trap-port", type=int, default=DEFAULT_TRAP_PORT, help="decoy surface port")
 
+    watermark_cmd = commands.add_parser("watermark", help="mint a per-session recon watermark; link recon to exploit")
+    watermark_cmd.add_argument("logfile")
+    watermark_cmd.add_argument("--db", default=None, help="linkage store path (default ~/.mirage/watermarks.db)")
+
     args = parser.parse_args()
     if args.command == "watch":
         _watch(args)
@@ -94,6 +103,8 @@ def main() -> None:
         _respond(args)
     elif args.command == "trap":
         _trap(args)
+    elif args.command == "watermark":
+        _watermark(args)
     else:
         _remember(args)
 
@@ -240,6 +251,45 @@ def _trap(args: argparse.Namespace) -> None:
         serve(engine, host=args.host, port=args.port, analyst=analyst)
     except KeyboardInterrupt:
         pass
+
+
+def _watermark(args: argparse.Namespace) -> None:
+    records = read_all(args.logfile)
+    app = learn(records)
+    store = LinkageStore(args.db) if args.db else LinkageStore()
+    marker = Watermarker(app, load_or_create(), store)
+
+    engine = Engine()
+    for record in records:
+        engine.add(record)
+    flagged = [detection for detection in engine.detections() if detection.verdict.is_attacker]
+
+    if not flagged:
+        print("no hostile actors flagged — nothing to watermark")
+        store.close()
+        return
+
+    print(f"minting a per-session recon-only watermark for {len(flagged)} flagged sessions:\n")
+    surfaces = {}
+    for detection in flagged:
+        surface = marker.surface_for(detection.actor)
+        surfaces[detection.actor] = surface
+        print(f"  session {detection.actor}")
+        for mark in surface.marks:
+            print(f"      {mark.slot:12} {mark.artifact}")
+        print()
+
+    if len(flagged) >= 2:
+        recon, exploit = flagged[0].actor, flagged[1].actor
+        leaked = next(mark for mark in surfaces[recon].marks if mark.slot == "api_endpoint")
+        carried = {"path": leaked.artifact, "host": "tor-exit.example", "ip": "203.0.113.9"}
+        link = marker.inspect(carried, session=exploit)
+        print("demonstration — a NEW session reuses a mark minted for another (the proof is in tests/):")
+        print(f"  session {exploit} (new IP/Tor) requests {leaked.artifact}")
+        if link is not None:
+            print(f"  -> LINKED: {link.exploit_session} carried {link.recon_session}'s "
+                  f"{link.slot} mark — the same actor across identities")
+    store.close()
 
 
 def _warm(engine: Engine, analyst: Analyst, interval: float = 5.0) -> None:

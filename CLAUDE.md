@@ -64,7 +64,13 @@ python -m mirage respond <logfile>
 
 # serve the decoy surface + console together, catch a real bite (delivery)
 python -m mirage trap <logfile> --port 8600 --trap-port 8601
+
+# mint a per-install-keyed recon watermark per session; link exploit -> recon
+python -m mirage watermark <logfile>
 ```
+
+Unit tests (stdlib `unittest`, no pip) live in `tests/`; run `python -m unittest
+discover -s tests` from the repo root.
 
 The per-install secret key lives at `~/.mirage/secret.key` (0600), generated on
 first use and **never committed** — it is the only secret (`.gitignore`d). Actor

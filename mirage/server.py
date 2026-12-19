@@ -9,14 +9,21 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import evidence
 from .brain import Analyst
 from .campaign import context_by_actor
 from .dashboard import render
 from .engine import Engine
+from .secret import load_or_create
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8600
 REFRESH_SECONDS = 3
+
+# A forensic package is pure hashing (no LLM), but rebuilding it every refresh
+# would restamp its signature each time. Cache per actor+state so the previewed
+# chain head and signature stay stable between refreshes.
+_EVIDENCE_CACHE: dict[str, evidence.EvidencePackage] = {}
 
 
 def serve(engine: Engine, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
@@ -33,7 +40,9 @@ def _make_handler(engine: Engine, analyst: Analyst | None) -> type[BaseHTTPReque
                 return
             incidents = engine.incidents()
             assessments = _assessments(incidents, analyst)
-            body = render(incidents, refresh_seconds=REFRESH_SECONDS, assessments=assessments).encode("utf-8")
+            packages = _evidence_packages(incidents, assessments)
+            body = render(incidents, refresh_seconds=REFRESH_SECONDS,
+                          assessments=assessments, evidence=packages).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -58,3 +67,21 @@ def _assessments(incidents, analyst: Analyst | None) -> dict | None:
         if assessment is not None:
             cached[incident.detection.actor] = assessment
     return cached
+
+
+def _evidence_packages(incidents, assessments: dict | None) -> dict:
+    """Build a signed forensic package per flagged actor, cached and stable."""
+    secret = load_or_create()
+    packages = {}
+    for incident in incidents:
+        if not incident.detection.verdict.is_attacker:
+            continue
+        actor = incident.detection.actor
+        stance = incident.response.label if incident.response is not None else "none"
+        key = f"{actor}:{stance}:{len(incident.touches)}"
+        package = _EVIDENCE_CACHE.get(key)
+        if package is None:
+            package = evidence.build(incident, secret, assessment=(assessments or {}).get(actor))
+            _EVIDENCE_CACHE[key] = package
+        packages[actor] = package
+    return packages

@@ -27,6 +27,7 @@ from .tripwire import Touch
 
 if TYPE_CHECKING:
     from .brain import Assessment
+    from .evidence import EvidencePackage
 
 _COLUMNS = 9
 
@@ -58,14 +59,17 @@ _STANCE_CLASS = {Stance.WARN: "warn", Stance.SLOW: "slow", Stance.DECOY: "decoy"
 
 
 def render(incidents: list[Incident], refresh_seconds: int = 0,
-           assessments: dict[str, Assessment] | None = None) -> str:
+           assessments: dict[str, Assessment] | None = None,
+           evidence: dict[str, EvidencePackage] | None = None) -> str:
     assessments = assessments or {}
+    evidence = evidence or {}
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     campaigns = correlate(incidents)
     campaign_of = labels_by_actor(campaigns)
     rows = "".join(
         _incident(incident, index, assessments.get(incident.detection.actor),
-                  campaign_of.get(incident.detection.actor))
+                  campaign_of.get(incident.detection.actor),
+                  evidence.get(incident.detection.actor))
         for index, incident in enumerate(incidents)
     ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
@@ -99,7 +103,7 @@ def _icon(name: str) -> str:
 
 
 def _incident(incident: Incident, index: int, assessment: Assessment | None,
-              campaign: str | None) -> str:
+              campaign: str | None, package: EvidencePackage | None = None) -> str:
     detection = incident.detection
     verdict = detection.verdict
     stats = _session_stats(detection.requests)
@@ -131,8 +135,37 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
         <div class="story">{_story(incident)}</div>
         <div class="section"><div class="section-title">Why flagged</div>{_evidence(verdict)}</div>
         <div class="section"><div class="section-title">What the decoy revealed</div>{_intel(incident)}</div>
+        {_evidence_section(package)}
       </td></tr>"""
     return f'<tbody class="incident">{head}{detail}</tbody>'
+
+
+def _evidence_section(package: EvidencePackage | None) -> str:
+    if package is None:
+        return ""
+    return (f'<div class="section"><div class="section-title">Evidence (for a report)</div>'
+            f'{_evidence_package(package)}</div>')
+
+
+def _evidence_package(package: EvidencePackage) -> str:
+    origin = next((fact.detail for fact in package.facts
+                   if fact.kind == "decoy_touch" and fact.detail.get("real_origin")), None)
+    origin_line = (
+        f'<li><strong>real origin (credential reuse):</strong> '
+        f'<span class="mono">{html.escape(origin.get("source_ip") or "—")}</span></li>'
+        if origin else
+        '<li class="muted">real origin not yet revealed — appears here on a credential reuse</li>')
+    return f"""
+      <div class="evidence-pkg">
+        <ul class="evidence">
+          <li><b>{len(package.facts)}</b> observed facts — hash-chained, each entry sealing the one before</li>
+          {origin_line}
+          <li>integrity: chain head <span class="mono">{html.escape(package.chain_head[:12] or "—")}…</span>, HMAC-SHA256 signed</li>
+        </ul>
+        <p class="muted">Facts are only what the actor did on our own surface; the analyst note above is
+        MIRAGE's interpretation, kept in a separate layer. {html.escape(package.inference.disclaimer)}</p>
+        <p class="muted">Export the full signed package: <code>python -m mirage evidence &lt;log&gt;</code></p>
+      </div>"""
 
 
 def _analyst(assessment: Assessment | None, taken: str | None) -> str:

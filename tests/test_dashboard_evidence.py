@@ -1,0 +1,45 @@
+"""The console previews the forensic package for a flagged actor."""
+import unittest
+
+from mirage.dashboard import render
+from mirage.detector import Signal, Verdict
+from mirage.engine import Detection
+from mirage.evidence import build
+from mirage.fingerprint import Request
+from mirage.incident import Incident
+from mirage.tripwire import TIER_CREDENTIAL, Touch
+
+SECRET = b"\x05" * 32
+
+
+def _flagged() -> Incident:
+    requests = [Request("/admin", 404, 1.0), Request("/.env", 404, 1.1), Request("/.git/config", 404, 1.2)]
+    verdict = Verdict(True, 0.7, "recon", (Signal("recon", 0.8, "blind path guessing"),))
+    touch = Touch("actor 01", "tok0123456789ab", TIER_CREDENTIAL, "/about/backup", "203.0.113.5", "curl/8", 2.0)
+    return Incident(Detection("actor 01", requests, verdict, None), None, (touch,))
+
+
+def _clean() -> Incident:
+    requests = [Request("/", 200, 1.0), Request("/about", 200, 3.0)]
+    return Incident(Detection("actor 02", requests, Verdict(False, 0.1, "none", ()), None), None, ())
+
+
+class DashboardEvidenceTests(unittest.TestCase):
+    def test_the_card_previews_the_signed_package(self):
+        incident = _flagged()
+        page = render([incident], evidence={"actor 01": build(incident, SECRET)})
+        self.assertIn("Evidence (for a report)", page)
+        self.assertIn("hash-chained", page)
+        self.assertIn("HMAC-SHA256 signed", page)
+        self.assertIn("203.0.113.5", page)
+        self.assertIn("lead, not an identity", page)
+
+    def test_no_package_means_no_evidence_section(self):
+        self.assertNotIn("Evidence (for a report)", render([_flagged()]))
+
+    def test_a_clean_actor_shows_no_evidence_section(self):
+        self.assertNotIn("Evidence (for a report)", render([_clean()], evidence={}))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -168,10 +168,16 @@ def _scan(args: argparse.Namespace) -> None:
     incidents = engine.incidents()
     analyst = Analyst(from_env())
     contexts = context_by_actor(incidents)
-    assessments = {incident.detection.actor: analyst.assess(incident, contexts.get(incident.detection.actor))
-                   for incident in incidents if incident.detection.verdict.is_attacker}
+    secret = load_or_create()
+    assessments, packages = {}, {}
+    for incident in incidents:
+        if not incident.detection.verdict.is_attacker:
+            continue
+        actor = incident.detection.actor
+        assessments[actor] = analyst.assess(incident, contexts.get(actor))
+        packages[actor] = evidence.build(incident, secret, assessment=assessments[actor])
     with open(args.output, "w", encoding="utf-8") as handle:
-        handle.write(render(incidents, assessments=assessments))
+        handle.write(render(incidents, assessments=assessments, evidence=packages))
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     print(f"wrote {args.output}: {len(incidents)} actors discovered, {flagged} flagged attacker")
 

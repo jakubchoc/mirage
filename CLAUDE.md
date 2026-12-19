@@ -67,6 +67,9 @@ python -m mirage trap <logfile> --port 8600 --trap-port 8601
 
 # mint a per-install-keyed recon watermark per session; link exploit -> recon
 python -m mirage watermark <logfile>
+
+# embed an invisible beacon an autonomous AI agent follows (marks itself)
+python -m mirage agentbait <logfile>
 ```
 
 Unit tests (stdlib `unittest`, no pip) live in `tests/`; run `python -m unittest

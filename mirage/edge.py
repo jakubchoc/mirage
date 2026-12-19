@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .agentbait import AgentBait, AgentSignal
+from .detector import classify
+from .fingerprint import Request
 from .response import TARPIT_SECONDS
 from .watermark import Link, WatermarkSet, Watermarker
 
@@ -35,6 +37,9 @@ DEFAULT_EDGE_HOST = "127.0.0.1"
 DEFAULT_EDGE_PORT = 8080
 
 _UPSTREAM_TIMEOUT = 15.0
+
+# How many of a session's most recent requests the bait decision looks back over.
+_SESSION_HISTORY = 200
 
 # A re-identified attacker is served a bland, normal-looking body; the catch is
 # recorded server-side and never shown to him.
@@ -63,25 +68,51 @@ class Proxied:
 @dataclass
 class Edge:
     """Forwards to an upstream app, weaving marks into baited sessions' responses
-    and catching the attacker who reuses a mark or follows the beacon."""
+    and catching the attacker who reuses a mark or follows the beacon.
+
+    By default a session is baited only once its own behaviour is flagged hostile
+    by the detector — a benign visitor (and its AI assistant) is never baited,
+    the deception router deciding who is worth a mark (docs/deception.md). Pass an
+    explicit `should_bait` to override, or `bait_when_hostile=False` to bait every
+    session (useful only in a closed lab)."""
 
     upstream: str
     watermarker: Watermarker | None = None
     agentbait: AgentBait | None = None
-    should_bait: Callable[[str], bool] = lambda session: True
+    should_bait: Callable[[str], bool] | None = None
+    bait_when_hostile: bool = True
     tarpit_seconds: float = TARPIT_SECONDS
     on_request: Callable[[dict], None] | None = None
     links: list[Link] = field(default_factory=list)
     agent_signals: list[AgentSignal] = field(default_factory=list)
+    _seen: dict[str, list[Request]] = field(default_factory=dict)
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         session = _session_key(request)
         caught = self._inspect(request, session)
-        response = caught if caught is not None else self._maybe_inject(
-            self._forward(method, request, headers, body), session
-        )
+        if caught is not None:
+            self._remember(session, request, caught.status)
+            self._log(request, method, caught.status)
+            return caught
+        response = self._forward(method, request, headers, body)
+        self._remember(session, request, response.status)
+        response = self._maybe_inject(response, session)
         self._log(request, method, response.status)
         return response
+
+    def _remember(self, session: str, request: dict, status: int) -> None:
+        full_path = request["path"] + (f"?{request['query']}" if request.get("query") else "")
+        history = self._seen.setdefault(session, [])
+        history.append(Request(full_path, status, request.get("ts", 0.0)))
+        if len(history) > _SESSION_HISTORY:
+            del history[:-_SESSION_HISTORY]
+
+    def _bait(self, session: str) -> bool:
+        if self.should_bait is not None:
+            return self.should_bait(session)
+        if not self.bait_when_hostile:
+            return True
+        return classify(self._seen.get(session, [])).is_attacker
 
     def _inspect(self, request: dict, session: str) -> Proxied | None:
         if self.agentbait is not None:
@@ -113,7 +144,7 @@ class Edge:
             return Proxied(502, [("Content-Type", "text/plain; charset=utf-8")], b"bad gateway")
 
     def _maybe_inject(self, response: Proxied, session: str) -> Proxied:
-        if response.status >= 400 or not self.should_bait(session):
+        if response.status >= 400 or not self._bait(session):
             return response
         content_type = _header(response.headers, "content-type").lower()
         if "text/html" in content_type:

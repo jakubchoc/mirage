@@ -28,7 +28,11 @@ autonomous brain (pillar 3) has begun: `brain.py` is the defensive analyst —
 given an assembled incident it writes a grounded, advisory assessment (what the
 actor is doing, its intent, a recommended move), LLM-written when configured and
 a deterministic heuristic otherwise, cached per actor and computed out-of-band so
-it is never in the request path.
+it is never in the request path. `verifier.py` is the false-positive gate — a
+second, skeptical pass that argues the benign case and upholds a flag only when
+no innocent account survives (the defensive mirror of ARTEX's adversarial
+confirm), run out-of-band and optionally on a different model
+(`MIRAGE_VERIFIER_*`), surfaced in the console as a chip + a reasoning step.
 
 ## Running the experiments
 They run in **Kali (WSL) on localhost**, so every actor shares IP 127.0.0.1 and

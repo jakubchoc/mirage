@@ -21,6 +21,7 @@ from .engine import Engine
 from .llm import Llm
 from .mimicry import body_for
 from .secret import load_or_create
+from .verifier import Verifier
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8600
@@ -41,10 +42,10 @@ _EVIDENCE_CACHE: dict[str, evidence.EvidencePackage] = {}
 
 def serve(engine: Engine, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
           analyst: Analyst | None = None, app: AppModel | None = None,
-          llm: Llm | None = None) -> None:
+          llm: Llm | None = None, verifier: Verifier | None = None) -> None:
     if app is not None and llm is not None:
         threading.Thread(target=_warm_decoys, args=(engine, app, llm), daemon=True).start()
-    handler = _make_handler(engine, analyst, app)
+    handler = _make_handler(engine, analyst, app, verifier)
     ThreadingHTTPServer((host, port), handler).serve_forever()
 
 
@@ -73,8 +74,8 @@ def _console_previews(incidents, app: AppModel | None) -> dict:
     return previews
 
 
-def _make_handler(engine: Engine, analyst: Analyst | None,
-                  app: AppModel | None) -> type[BaseHTTPRequestHandler]:
+def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
+                  verifier: Verifier | None = None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
@@ -90,8 +91,10 @@ def _make_handler(engine: Engine, analyst: Analyst | None,
             assessments = _assessments(incidents, analyst)
             packages = _evidence_packages(incidents, assessments)
             previews = _console_previews(incidents, app)
+            verifications = _verifications(incidents, verifier)
             body = render(incidents, refresh_seconds=REFRESH_SECONDS, assessments=assessments,
-                          evidence=packages, decoy_previews=previews, live=True).encode("utf-8")
+                          evidence=packages, decoy_previews=previews, verifications=verifications,
+                          live=True).encode("utf-8")
             self._send(body, "text/html; charset=utf-8")
 
         def _download(self, actor: str) -> None:
@@ -116,6 +119,19 @@ def _make_handler(engine: Engine, analyst: Analyst | None,
             pass
 
     return Handler
+
+
+def _verifications(incidents, verifier: Verifier | None) -> dict | None:
+    """Read already-cached second opinions only — the render thread never blocks on
+    the verifier model; _warm has the result ready by the time a row is opened."""
+    if verifier is None:
+        return None
+    cached = {}
+    for incident in incidents:
+        result = verifier.cached(incident)
+        if result is not None:
+            cached[incident.detection.actor] = result
+    return cached
 
 
 def _assessments(incidents, analyst: Analyst | None) -> dict | None:

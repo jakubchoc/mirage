@@ -139,6 +139,12 @@ def _facts(incident: Incident, campaign: CampaignContext | None = None) -> str:
     return "\n".join(lines)
 
 
+def facts_text(incident: Incident, campaign: CampaignContext | None = None) -> str:
+    """The same grounded fact sheet the analyst reasons over — reused by the
+    verifier so the second opinion sees exactly what the first one did."""
+    return _facts(incident, campaign)
+
+
 def _heuristic(incident: Incident, campaign: CampaignContext | None = None) -> Assessment:
     detection, response = incident.detection, incident.response
     verdict = detection.verdict

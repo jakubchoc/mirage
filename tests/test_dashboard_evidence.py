@@ -1,6 +1,7 @@
 """The console previews the forensic package for a flagged actor."""
 import unittest
 
+from mirage.brain import Assessment
 from mirage.dashboard import render
 from mirage.detector import Signal, Verdict
 from mirage.engine import Detection
@@ -8,6 +9,7 @@ from mirage.evidence import build
 from mirage.fingerprint import Request
 from mirage.incident import Incident
 from mirage.tripwire import TIER_CREDENTIAL, Touch
+from mirage.verifier import Verification
 
 SECRET = b"\x05" * 32
 
@@ -65,6 +67,23 @@ class ReasoningTests(unittest.TestCase):
 
     def test_the_trail_includes_a_revealed_origin(self):
         self.assertIn("credentials from 203.0.113.5", render([_flagged()]))
+
+
+class VerificationRenderTests(unittest.TestCase):
+    _ASSESSMENT = Assessment("recon run", "mapping the app", "hold at warn", "high", "WARN", "heuristic")
+
+    def test_an_upheld_flag_shows_verified(self):
+        page = render([_flagged()], assessments={"actor 01": self._ASSESSMENT},
+                      verifications={"actor 01": Verification(True, "none", "high", "heuristic")})
+        self.assertIn("flag verified", page)
+        self.assertIn("tried to explain it away", page)
+
+    def test_a_possible_false_positive_shows_and_explains(self):
+        verification = Verification(False, "an uptime monitor probing links", "medium", "heuristic")
+        page = render([_flagged()], assessments={"actor 01": self._ASSESSMENT},
+                      verifications={"actor 01": verification})
+        self.assertIn("possible false positive", page)
+        self.assertIn("an uptime monitor probing links", page)
 
 
 class DecoyPreviewTests(unittest.TestCase):

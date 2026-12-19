@@ -29,6 +29,7 @@ from .tripwire import Touch
 if TYPE_CHECKING:
     from .brain import Assessment
     from .evidence import EvidencePackage
+    from .verifier import Verification
 
 _COLUMNS = 9
 
@@ -63,10 +64,12 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
            assessments: dict[str, Assessment] | None = None,
            evidence: dict[str, EvidencePackage] | None = None,
            decoy_previews: dict[str, tuple[str, str]] | None = None,
+           verifications: dict[str, Verification] | None = None,
            live: bool = False) -> str:
     assessments = assessments or {}
     evidence = evidence or {}
     decoy_previews = decoy_previews or {}
+    verifications = verifications or {}
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     campaigns = correlate(incidents)
     campaign_of = labels_by_actor(campaigns)
@@ -74,7 +77,8 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
         _incident(incident, index, assessments.get(incident.detection.actor),
                   campaign_of.get(incident.detection.actor),
                   evidence.get(incident.detection.actor),
-                  decoy_previews.get(incident.detection.actor), live)
+                  decoy_previews.get(incident.detection.actor),
+                  verifications.get(incident.detection.actor), live)
         for index, incident in enumerate(incidents)
     ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
@@ -109,7 +113,8 @@ def _icon(name: str) -> str:
 
 def _incident(incident: Incident, index: int, assessment: Assessment | None,
               campaign: str | None, package: EvidencePackage | None = None,
-              decoy_preview: tuple[str, str] | None = None, live: bool = False) -> str:
+              decoy_preview: tuple[str, str] | None = None,
+              verification: Verification | None = None, live: bool = False) -> str:
     detection = incident.detection
     verdict = detection.verdict
     stats = _session_stats(detection.requests)
@@ -137,9 +142,9 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
         return f'<tbody class="incident">{head}</tbody>'
     detail = f"""
       <tr class="detail" id="detail-{index}"><td colspan="{_COLUMNS}">
-        {_analyst(assessment, incident.response.label if incident.response else None)}
+        {_analyst(assessment, incident.response.label if incident.response else None, verification)}
         <div class="section"><div class="section-title">How MIRAGE reached this</div>
-          <ol class="reasoning">{_reasoning(incident, campaign)}</ol></div>
+          <ol class="reasoning">{_reasoning(incident, campaign, verification)}</ol></div>
         <div class="story">{_story(incident)}</div>
         {_decoy_preview_section(decoy_preview)}
         <div class="section"><div class="section-title">What the decoy revealed</div>{_intel(incident)}</div>
@@ -194,7 +199,8 @@ def _evidence_export(package: EvidencePackage, live: bool) -> str:
     return '<p class="muted">Export the full signed package: <code>python -m mirage evidence &lt;log&gt;</code></p>'
 
 
-def _analyst(assessment: Assessment | None, taken: str | None) -> str:
+def _analyst(assessment: Assessment | None, taken: str | None,
+             verification: Verification | None = None) -> str:
     if assessment is None:
         return ('<div class="analyst pending"><div class="section-title">Analyst</div>'
                 '<p class="muted">Assessing…</p></div>')
@@ -203,12 +209,25 @@ def _analyst(assessment: Assessment | None, taken: str | None) -> str:
       <div class="analyst">
         <div class="analyst-head"><span class="section-title">Analyst</span>
           {_stance_suggestion(assessment.stance, taken)}
+          {_verify_chip(verification)}
           <span class="conf-chip {html.escape(assessment.confidence)}">{html.escape(assessment.confidence)} confidence</span>
           <span class="by">{source}</span></div>
         <p class="assess">{html.escape(assessment.summary)}</p>
         <p class="assess"><span class="k">Intent</span> {html.escape(assessment.intent)}</p>
         <p class="assess rec"><span class="k">Recommends</span> {html.escape(assessment.recommendation)}</p>
       </div>"""
+
+
+def _verify_chip(verification: Verification | None) -> str:
+    """A second, skeptical model's call on the flag — the false-positive gate,
+    surfaced so the operator never acts on an unverified flag."""
+    if verification is None:
+        return ""
+    if verification.upheld:
+        return ('<span class="verify ok" title="a second, skeptical pass could not explain it away">'
+                'flag verified</span>')
+    return (f'<span class="verify fp" title="{html.escape(verification.benign_explanation)}">'
+            'possible false positive</span>')
 
 
 def _stance_suggestion(suggested: str, taken: str | None) -> str:
@@ -249,7 +268,8 @@ def _step(kind: str, title: str, detail: str) -> str:
             f'<span class="step-detail">{detail}</span></div>')
 
 
-def _reasoning(incident: Incident, campaign: str | None) -> str:
+def _reasoning(incident: Incident, campaign: str | None,
+               verification: Verification | None = None) -> str:
     """A plain-language, step-by-step trail of how MIRAGE reached its call — built
     from the real signals the verdict and the analyst reasoned over, never invented."""
     detection = incident.detection
@@ -269,6 +289,13 @@ def _reasoning(incident: Incident, campaign: str | None) -> str:
                      "likely one operation, not a lone actor.")
     line = "past the 0.50 line, so flagged as an attacker" if verdict.is_attacker else "below the 0.50 line, so left alone"
     steps.append(f"Added the signals up to {verdict.score:.2f} of 1.00 — {line}.")
+    if verification is not None:
+        if verification.upheld:
+            steps.append("A second, skeptical pass tried to explain it away as benign and could not — flag upheld.")
+        else:
+            steps.append("A second, skeptical pass found a plausible benign explanation "
+                         f"({verification.benign_explanation}) — holding, not escalating, until it does "
+                         "something a benign client would not.")
     if response is not None and response.stance is not Stance.OBSERVE:
         actions = ["warned you"]
         if response.stance >= Stance.SLOW:
@@ -465,6 +492,11 @@ _PAGE = """<!doctype html>
                padding:1px 8px; border-radius:999px; border:1px solid var(--border);
                color:var(--muted-foreground); }}
   .suggests.diverge {{ color:var(--decoy); border-color:color-mix(in oklch, var(--decoy) 45%, var(--border)); }}
+  .verify {{ font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:0.03em;
+             padding:1px 8px; border-radius:999px; border:1px solid var(--border); cursor:help; }}
+  .verify.ok {{ color:var(--primary); border-color:color-mix(in oklch, var(--primary) 45%, var(--border)); }}
+  .verify.fp {{ color:var(--warn); border-color:color-mix(in oklch, var(--warn) 55%, var(--border));
+                background:color-mix(in oklch, var(--warn) 12%, transparent); }}
   .analyst-head .by {{ margin-left:auto; font-size:11px; color:var(--muted-foreground); }}
   p.assess {{ margin:5px 0; font-size:13px; }}
   p.assess .k {{ font-weight:600; margin-right:4px; }}

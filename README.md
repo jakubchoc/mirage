@@ -49,6 +49,12 @@ localhost console. Deception (pillar 2, designed in
 [`docs/deception.md`](docs/deception.md)) and the autonomous brain (pillar 3)
 now build on this spine — a believable per-actor keyed decoy, a graded response
 (warn → slow → route to a decoy), and a grounded, advisory analyst assessment.
+Every flag then passes a **second, skeptical model** (the false-positive gate):
+it argues the benign case — could this be a monitor, a crawler, a user's own AI
+assistant? — and upholds the flag only when no innocent account survives, so the
+console never asks the operator to act on an unverified flag. It mirrors how
+ARTEX confirms a finding only after an adversarial retest fails to disprove it,
+and it can run on a *different* model than the analyst (`MIRAGE_VERIFIER_*`).
 
 The gates (full write-up in
 [`experiments/layer0/RESULTS.md`](experiments/layer0/RESULTS.md)):

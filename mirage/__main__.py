@@ -55,6 +55,7 @@ from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
 from .trap import DEFAULT_TRAP_PORT, RECON_SURFACE_PATH, Trap, serve_trap
 from .tripwire import Tripwire
+from .verifier import Verifier, verifier_from_env
 from .watermark import LinkageStore, Watermarker
 
 _AGENTBAIT_DB = Path.home() / ".mirage" / "agentbait.db"
@@ -154,10 +155,12 @@ def _watch(args: argparse.Namespace) -> None:
     ).start()
     llm = from_env()
     analyst = Analyst(llm)
-    threading.Thread(target=_warm, args=(engine, analyst), daemon=True).start()
+    verifier = Verifier(verifier_from_env())
+    threading.Thread(target=_warm, args=(engine, analyst, verifier), daemon=True).start()
     print(f"MIRAGE watching {args.logfile} — console at http://{args.host}:{args.port}")
     try:
-        serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app, llm=llm)
+        serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
+              llm=llm, verifier=verifier)
     except KeyboardInterrupt:
         pass
 
@@ -170,18 +173,21 @@ def _scan(args: argparse.Namespace) -> None:
         engine.add(record)
     incidents = engine.incidents()
     analyst = Analyst(from_env())
+    verifier = Verifier(verifier_from_env())
     contexts = context_by_actor(incidents)
     secret = load_or_create()
-    assessments, packages = {}, {}
+    assessments, packages, verdicts = {}, {}, {}
     for incident in incidents:
         if not incident.detection.verdict.is_attacker:
             continue
         actor = incident.detection.actor
         assessments[actor] = analyst.assess(incident, contexts.get(actor))
+        verdicts[actor] = verifier.review(incident, assessments[actor], contexts.get(actor))
         packages[actor] = evidence.build(incident, secret, assessment=assessments[actor])
     previews = previews_for(responder.app, incidents, from_env())
     with open(args.output, "w", encoding="utf-8") as handle:
-        handle.write(render(incidents, assessments=assessments, evidence=packages, decoy_previews=previews))
+        handle.write(render(incidents, assessments=assessments, evidence=packages,
+                            decoy_previews=previews, verifications=verdicts))
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     print(f"wrote {args.output}: {len(incidents)} actors discovered, {flagged} flagged attacker")
 
@@ -287,7 +293,8 @@ def _trap(args: argparse.Namespace) -> None:
 
     threading.Thread(target=serve_trap, args=(trap, args.host, args.trap_port), daemon=True).start()
     analyst = Analyst(llm)
-    threading.Thread(target=_warm, args=(engine, analyst), daemon=True).start()
+    verifier = Verifier(verifier_from_env())
+    threading.Thread(target=_warm, args=(engine, analyst, verifier), daemon=True).start()
     base = f"http://{args.host}:{args.trap_port}"
     print(f"MIRAGE trap — console http://{args.host}:{args.port}  decoy surface {base}")
     print(f"{len(decoys)} decoys armed. Trip one to see it land in the console:")
@@ -301,7 +308,8 @@ def _trap(args: argparse.Namespace) -> None:
     print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response hides a GET {BEACON_ROOT}/<token>")
     print(f"  curl {base}{BEACON_ROOT}/<token-from-A>                 # following it marks the caller as an AI agent")
     try:
-        serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app, llm=llm)
+        serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
+              llm=llm, verifier=verifier)
     except KeyboardInterrupt:
         pass
 
@@ -443,14 +451,17 @@ def _request_logger(path: str):
     return log
 
 
-def _warm(engine: Engine, analyst: Analyst, interval: float = 5.0) -> None:
-    """Keep the analyst cache warm out-of-band, so the console never waits on the LLM."""
+def _warm(engine: Engine, analyst: Analyst, verifier: Verifier, interval: float = 5.0) -> None:
+    """Keep the analyst and verifier caches warm out-of-band, so the console never
+    waits on a model — the second opinion is ready by the time a row is opened."""
     while True:
         incidents = engine.incidents()
         contexts = context_by_actor(incidents)
         for incident in incidents:
             if incident.detection.verdict.is_attacker:
-                analyst.assess(incident, contexts.get(incident.detection.actor))
+                context = contexts.get(incident.detection.actor)
+                assessment = analyst.assess(incident, context)
+                verifier.review(incident, assessment, context)
         time.sleep(interval)
 
 

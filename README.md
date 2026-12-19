@@ -72,8 +72,11 @@ Every actor tested — including ARTEX — shares one IP (`127.0.0.1`); separati
 is purely behavioral. A dedicated [multi-IP / NAT experiment](experiments/multi_ip/RESULTS.md)
 confirms the clustering never reads the IP: a scanner rotating ten IPs is still one
 flagged actor, two tools from two IPs stay apart, and a scanner behind a shared NAT
-address is isolated from the benign users sharing it — with the request-by-request
-concurrency case kept in the table as the honest open limit.
+address is isolated from the benign users sharing it. The request-by-request
+concurrency case — many visitors interleaved in live traffic — is handled by the
+log connectors, which group candidate sessions by client IP (the IP only groups;
+the verdict still reads behavior): an [interleaved-traffic experiment](experiments/interleaved/RESULTS.md)
+shows grouping recover an attacker that pure time-segmentation dilutes below the line.
 
 A [false-positive experiment](experiments/false_positive/RESULTS.md) then puts
 benign automation (an uptime monitor, a crawler, an API client, a broken-link
@@ -151,6 +154,26 @@ python -m mirage edge --upstream http://127.0.0.1:8099 --log requests.jsonl
 python -m mirage evidence <logfile>
 ```
 
+### Point it at a real server's log
+`watch` and `scan` read MIRAGE's own JSONL by default, but a connector translates
+a real access log into the same stream — nothing downstream changes:
+
+```bash
+# follow a live nginx (or Apache combined) access log, grouping visitors by IP
+python -m mirage watch /var/log/nginx/access.log --format nginx --group-by ip
+
+# formats: jsonl (default) · nginx · caddy (structured JSON) · json (permissive mapper)
+python -m mirage scan access.log report.html --format nginx --group-by ip
+```
+
+Live traffic interleaves many visitors request by request, so `--group-by ip`
+first partitions the stream into candidate sessions and the behavioral segmenter
+runs within each — the IP only **groups**, the verdict still reads behavior alone.
+Grouping turns a diluted miss into a clean flag while leaving a real browser
+untouched ([`experiments/interleaved/RESULTS.md`](experiments/interleaved/RESULTS.md)).
+Behind a CDN/proxy, log the real client IP (`CF-Connecting-IP` / first
+`X-Forwarded-For` hop) or every visitor collapses into one group.
+
 Or run it in front of your app with one command — see [DEPLOY.md](DEPLOY.md):
 
 ```bash
@@ -201,7 +224,8 @@ docs/
   watermarking.md       recon->exploit linkage design + honest prior art
   prior-art.md          where MIRAGE sits vs Thinkst, F5 Shape, deception grids, LLM-agent honeypots
 mirage/                 the detection spine (pillar 1, runnable)
-  ingest.py             read a JSONL request stream (batch or live tail)
+  ingest.py             read a request stream (batch or live tail), pluggable line parser
+  connectors.py         translate a real access log (nginx/caddy/json) into the stream; group by IP
   cluster.py            behavioral clustering: recover actors from the stream
   fingerprint.py        behavioral feature vectors + weighted distance
   detector.py           actor -> {is_attacker, score, mode, evidence}
@@ -241,6 +265,10 @@ experiments/
     cf_replay.py        replay sequences direct vs through Cloudflare (Gate 9)
     cf_compare.py       origin-observed fingerprint shift under Cloudflare
     RESULTS.md          per-gate findings, with honest caveats
+  multi_ip/             clustering never reads the IP (rotation / two tools / shared NAT)
+  false_positive/       benign automation draws no active measure (precision/recall)
+  interleaved/          why a connector groups by IP: recover an attacker amid concurrent visitors
+  duel/                 end-to-end live run: ARTEX attacks, MIRAGE detects + marks it
 ```
 
 ## License

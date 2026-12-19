@@ -41,6 +41,7 @@ from .agentbait import BEACON_ROOT, AgentBait
 from .appmodel import learn
 from .brain import Analyst, assess
 from .campaign import context_by_actor
+from .connectors import GROUP_FIELDS, group_field, parser
 from .dashboard import render
 from .decoy import mint
 from .edge import DEFAULT_EDGE_HOST, DEFAULT_EDGE_PORT, Edge, serve_edge
@@ -73,10 +74,12 @@ def main() -> None:
                        help="max requests kept in the rolling window")
     watch.add_argument("--no-replay", action="store_true",
                        help="only watch new lines, do not replay existing log")
+    _add_source_options(watch)
 
     scan = commands.add_parser("scan", help="classify a finished log once")
     scan.add_argument("logfile")
     scan.add_argument("output", nargs="?", default="mirage.html")
+    _add_source_options(scan)
 
     learn_cmd = commands.add_parser("learn", help="profile the defended app from its traffic")
     learn_cmd.add_argument("logfile")
@@ -143,14 +146,24 @@ def main() -> None:
         _remember(args)
 
 
+def _add_source_options(command: argparse.ArgumentParser) -> None:
+    """Point MIRAGE at a real server's log: its format, and how to group actors."""
+    command.add_argument("--format", default="jsonl", choices=("jsonl", "nginx", "caddy", "json"),
+                         help="access-log format (default MIRAGE's own jsonl)")
+    command.add_argument("--group-by", default="none", choices=tuple(GROUP_FIELDS),
+                         help="group interleaved requests into candidate actors by ip, "
+                              "cookie, or none (default); the key only groups, the verdict reads behavior")
+
+
 def _watch(args: argparse.Namespace) -> None:
-    responder = _responder(_safe_read(args.logfile))
-    engine = Engine(window=args.window, memory=_known_actors(),
-                    responder=responder, tripwire=Tripwire())
+    parse = parser(args.format)
+    responder = _responder(_safe_read(args.logfile, parse))
+    engine = Engine(window=args.window, memory=_known_actors(), responder=responder,
+                    tripwire=Tripwire(), group_by=group_field(args.group_by))
     threading.Thread(
         target=engine.ingest_loop,
         args=(args.logfile,),
-        kwargs={"from_start": not args.no_replay},
+        kwargs={"from_start": not args.no_replay, "parse": parse},
         daemon=True,
     ).start()
     llm = from_env()
@@ -166,9 +179,10 @@ def _watch(args: argparse.Namespace) -> None:
 
 
 def _scan(args: argparse.Namespace) -> None:
-    records = read_all(args.logfile)
+    records = read_all(args.logfile, parser(args.format))
     responder = _responder(records)
-    engine = Engine(memory=_known_actors(), responder=responder, tripwire=Tripwire())
+    engine = Engine(memory=_known_actors(), responder=responder, tripwire=Tripwire(),
+                    group_by=group_field(args.group_by))
     for record in records:
         engine.add(record)
     incidents = engine.incidents()
@@ -266,10 +280,10 @@ def _responder(records: list) -> Responder:
     return Responder(app=learn(records), secret=load_or_create())
 
 
-def _safe_read(path: str) -> list:
+def _safe_read(path: str, parse=None) -> list:
     """Read the log if it exists yet; watch may start before the first line."""
     try:
-        return read_all(path)
+        return read_all(path, parse)
     except FileNotFoundError:
         return []
 

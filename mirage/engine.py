@@ -39,19 +39,42 @@ class Detection:
     identity: Recognition | None = None
 
 
-def detect(records: list[Record]) -> list[list[Request]]:
-    """Recover candidate actor sessions from a flat window of requests."""
-    return cluster(records)
+def detect(records: list[Record], group_by: str | None = None) -> list[list[Request]]:
+    """Recover candidate actor sessions from a flat window of requests.
+
+    With no group_by, the whole window is segmented by behavior alone — right for
+    the lab and for non-concurrent traffic. In live traffic many visitors
+    interleave request by request, so a grouping key (a record field, typically
+    the client IP set by a connector) first partitions the window into candidate
+    sessions, and the behavioral segmenter runs within each. The key only GROUPS;
+    the verdict still reads behavior alone. Records missing the key share one
+    group, so they are still segmented rather than dropped.
+    """
+    if not group_by:
+        return cluster(records)
+    sessions: list[list[Request]] = []
+    for group in _partition(records, group_by).values():
+        sessions.extend(cluster(group))
+    return sessions
+
+
+def _partition(records: list[Record], field: str) -> dict:
+    groups: dict = {}
+    for record in records:
+        groups.setdefault(record.get(field, ""), []).append(record)
+    return groups
 
 
 class Engine:
     def __init__(self, window: int = DEFAULT_WINDOW, memory: ActorMemory | None = None,
-                 responder: Responder | None = None, tripwire: Tripwire | None = None):
+                 responder: Responder | None = None, tripwire: Tripwire | None = None,
+                 group_by: str | None = None):
         self._records: deque[Record] = deque(maxlen=window)
         self._lock = threading.Lock()
         self._memory = memory
         self._responder = responder
         self._tripwire = tripwire
+        self._group_by = group_by
 
     def add(self, record: Record) -> None:
         with self._lock:
@@ -59,14 +82,14 @@ class Engine:
             if self._tripwire is not None:
                 self._tripwire.inspect(record)
 
-    def ingest_loop(self, path: str, from_start: bool = True) -> None:
-        for record in follow(path, from_start=from_start):
+    def ingest_loop(self, path: str, from_start: bool = True, parse=None) -> None:
+        for record in follow(path, from_start=from_start, parse=parse):
             self.add(record)
 
     def detections(self) -> list[Detection]:
         with self._lock:
             window = list(self._records)
-        sessions = detect(window)
+        sessions = detect(window, self._group_by)
         ordered = sorted(sessions, key=_first_timestamp)
         detections = [
             Detection(f"actor {index + 1:02d}", requests, classify(requests), self._identify(requests))

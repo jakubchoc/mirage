@@ -13,7 +13,12 @@ De-risk done (`experiments/layer0/`, Gates 0-9): the behavioral fingerprint is
 stable and separable, the unlabeled pipeline works, and it survives a real
 Cloudflare edge. First product code now lives in **`mirage/`** — the running
 detection spine (pillar 1 made runnable): ingest a live log → cluster by
-behavior → explained verdict → live console. Deception (pillar 2, designed in
+behavior → explained verdict → live console. `connectors.py` reads a real
+server's access log (nginx/Apache combined, Caddy JSON, a permissive generic
+JSON) into the same record stream, and — for live interleaved traffic — groups
+candidate sessions by client IP before the behavioral segmenter runs within each
+(the IP only GROUPS; the verdict still reads behavior). Wired into `watch`/`scan`
+via `--format` and `--group-by`; the lab stays JSONL with no grouping. Deception (pillar 2, designed in
 `docs/deception.md`) has begun: `appmodel.py` learns the defended app, and
 `decoy.py` mints an app-native, per-install-keyed decoy per flagged actor, and
 `mimicry.py` fills it with believable content — LLM-generated when a backend is
@@ -53,6 +58,9 @@ WSL networking detour. Run from the repo root so the `mirage` package is on path
 ```powershell
 # follow a live log and serve the console on localhost
 python -m mirage watch <logfile> --port 8600
+
+# point it at a real nginx/caddy access log, grouping interleaved visitors by IP
+python -m mirage watch /var/log/nginx/access.log --format nginx --group-by ip
 
 # classify a finished log once, write an HTML report
 python -m mirage scan <logfile> report.html

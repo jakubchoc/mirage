@@ -13,6 +13,9 @@ experiments/layer0/dashboard.html
 .mirage/
 secret.key
 
+# Generated experiment artifacts (regenerated deterministically by their generator)
+experiments/interleaved/access.log
+
 # OS / editor
 .DS_Store
 Thumbs.db

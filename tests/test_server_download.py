@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 from mirage.appmodel import learn
 from mirage.engine import Engine
 from mirage.response import Responder
-from mirage.server import _make_handler
+from mirage.server import _DECOY_CACHE, _console_previews, _make_handler
 from mirage.tripwire import Tripwire
 
 SECRET = b"\x06" * 32
@@ -37,28 +37,53 @@ class ServerDownloadTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def _get(self, path: str):
-        return urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=8)
+    def _get_text(self, path: str) -> str:
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=8) as response:
+            return response.read().decode("utf-8")
 
     def test_console_shows_a_download_link_and_decoy_preview(self):
-        page = self._get("/").read().decode("utf-8")
+        page = self._get_text("/")
         self.assertIn('class="dl"', page)
         self.assertIn("Decoy served (preview)", page)
 
     def test_the_link_downloads_a_signed_json_package(self):
-        page = self._get("/").read().decode("utf-8")
-        href = re.search(r'/evidence/[^"]+\.json', page).group(0)
-        response = self._get(href)
-        self.assertEqual(response.status, 200)
-        self.assertIn("application/json", response.headers["Content-Type"])
-        self.assertIn("attachment", response.headers["Content-Disposition"])
-        document = json.loads(response.read())
+        href = re.search(r'/evidence/[^"]+\.json', self._get_text("/")).group(0)
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{href}", timeout=8) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("application/json", response.headers["Content-Type"])
+            self.assertIn("attachment", response.headers["Content-Disposition"])
+            document = json.loads(response.read())
         self.assertLessEqual({"facts", "inference", "integrity"}, document.keys())
 
     def test_an_unknown_actor_is_404(self):
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            self._get("/evidence/nobody.json")
+            urllib.request.urlopen(f"http://127.0.0.1:{self.port}/evidence/nobody.json", timeout=8)
         self.assertEqual(caught.exception.code, 404)
+        caught.exception.close()
+
+
+class ConsolePreviewCacheTests(unittest.TestCase):
+    def setUp(self):
+        records = _records()
+        self.app = learn(records)
+        engine = Engine(responder=Responder(self.app, SECRET), tripwire=Tripwire())
+        for record in records:
+            engine.add(record)
+        self.incidents = engine.incidents()
+        self.decoys = [incident.response.decoy for incident in self.incidents
+                       if incident.response is not None and incident.response.decoy is not None]
+        self.assertTrue(self.decoys, "injection traffic should escalate to a decoy")
+        self.addCleanup(_DECOY_CACHE.clear)
+
+    def test_uses_the_warmed_llm_body_when_cached(self):
+        _DECOY_CACHE[self.decoys[0].token] = "LLM-WRITTEN DECOY BODY marker-xyz"
+        bodies = [body for _, body in _console_previews(self.incidents, self.app).values()]
+        self.assertTrue(any("marker-xyz" in body for body in bodies))
+
+    def test_falls_back_to_a_deterministic_body(self):
+        previews = _console_previews(self.incidents, self.app)
+        self.assertTrue(previews)
+        self.assertTrue(all(body for _, body in previews.values()))
 
 
 if __name__ == "__main__":

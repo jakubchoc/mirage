@@ -73,6 +73,9 @@ python -m mirage agentbait <logfile>
 
 # sit in front of the real app, weaving marks into its own responses (the edge seam)
 python -m mirage edge --upstream <app-url> --log requests.jsonl
+
+# build a tamper-evident forensic package (hash-chained facts + HMAC signature) per actor
+python -m mirage evidence <logfile>
 ```
 
 Unit tests (stdlib `unittest`, no pip) live in `tests/`; run `python -m unittest

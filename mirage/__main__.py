@@ -36,9 +36,10 @@ import threading
 import time
 from pathlib import Path
 
+from . import evidence
 from .agentbait import BEACON_ROOT, AgentBait
 from .appmodel import learn
-from .brain import Analyst
+from .brain import Analyst, assess
 from .dashboard import render
 from .decoy import mint
 from .edge import DEFAULT_EDGE_HOST, DEFAULT_EDGE_PORT, Edge, serve_edge
@@ -111,6 +112,10 @@ def main() -> None:
     edge_cmd.add_argument("--learn", default=None, help="a prior log to profile the app from (shapes the marks)")
     edge_cmd.add_argument("--log", default=None, help="write observed requests here (feeds scan/watch)")
 
+    evidence_cmd = commands.add_parser("evidence", help="build a tamper-evident forensic package per flagged actor")
+    evidence_cmd.add_argument("logfile")
+    evidence_cmd.add_argument("--out", default="evidence", help="directory for the signed JSON packages")
+
     args = parser.parse_args()
     if args.command == "watch":
         _watch(args)
@@ -130,6 +135,8 @@ def main() -> None:
         _agentbait(args)
     elif args.command == "edge":
         _edge(args)
+    elif args.command == "evidence":
+        _evidence(args)
     else:
         _remember(args)
 
@@ -377,6 +384,31 @@ def _edge(args: argparse.Namespace) -> None:
         serve_edge(edge, host=args.host, port=args.port)
     except KeyboardInterrupt:
         pass
+
+
+def _evidence(args: argparse.Namespace) -> None:
+    records = read_all(args.logfile)
+    responder = _responder(records)
+    engine = Engine(memory=_known_actors(), responder=responder, tripwire=Tripwire())
+    for record in records:
+        engine.add(record)
+    incidents = [incident for incident in engine.incidents() if incident.detection.verdict.is_attacker]
+    if not incidents:
+        print("no hostile actors flagged — no cases to build")
+        return
+
+    secret = load_or_create()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    print(f"building {len(incidents)} signed forensic packages in {out}/:\n")
+    for incident in incidents:
+        package = evidence.build(incident, secret, assessment=assess(incident, None))
+        path = out / f"{package.case_id}.json"
+        path.write_text(evidence.to_json(package), encoding="utf-8")
+        intact, reason = evidence.verify(package, secret)
+        print(evidence.summary(package))
+        print(f"  integrity: {'OK' if intact else 'FAIL'} — {reason}")
+        print(f"  written: {path}\n")
 
 
 def _request_logger(path: str):

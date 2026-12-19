@@ -76,6 +76,7 @@ app's own responses by `mirage edge` survive CF transport and, served `no-store`
 are never shared-cached (`CF-Cache-Status: DYNAMIC`).
 
 - Full concept and roadmap: [`CONCEPT.md`](CONCEPT.md)
+- How MIRAGE sits vs existing work (Thinkst, F5 Shape, deception grids, LLM-agent honeypots): [`docs/prior-art.md`](docs/prior-art.md)
 
 ## Run it
 Python 3, standard library only — no install, no dependencies. From the repo root:
@@ -163,6 +164,7 @@ CLAUDE.md               working conventions for this repo
 docs/
   deception.md          pillar-2 canary/deception design
   watermarking.md       recon->exploit linkage design + honest prior art
+  prior-art.md          where MIRAGE sits vs Thinkst, F5 Shape, deception grids, LLM-agent honeypots
 mirage/                 the detection spine (pillar 1, runnable)
   ingest.py             read a JSONL request stream (batch or live tail)
   cluster.py            behavioral clustering: recover actors from the stream

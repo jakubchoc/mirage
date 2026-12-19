@@ -10,6 +10,7 @@ from __future__ import annotations
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .brain import Analyst
+from .campaign import context_by_actor
 from .dashboard import render
 from .engine import Engine
 
@@ -46,12 +47,14 @@ def _make_handler(engine: Engine, analyst: Analyst | None) -> type[BaseHTTPReque
 
 
 def _assessments(incidents, analyst: Analyst | None) -> dict | None:
-    """Read already-cached assessments only — the render thread never blocks on the LLM."""
+    """Read already-cached assessments only — the render thread never blocks on the LLM.
+    The campaign context must match the one _warm cached under, or the key misses."""
     if analyst is None:
         return None
+    contexts = context_by_actor(incidents)
     cached = {}
     for incident in incidents:
-        assessment = analyst.cached(incident)
+        assessment = analyst.cached(incident, contexts.get(incident.detection.actor))
         if assessment is not None:
             cached[incident.detection.actor] = assessment
     return cached

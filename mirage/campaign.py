@@ -39,6 +39,18 @@ class Campaign:
         return len(self.actors)
 
 
+@dataclass(frozen=True)
+class CampaignContext:
+    """One actor's view of its campaign — the label it shares and its peers. This
+    is what the brain needs to reason about an operation rather than a lone actor."""
+    label: str
+    peers: tuple[str, ...]
+
+    @property
+    def size(self) -> int:
+        return len(self.peers) + 1
+
+
 def correlate(incidents: list[Incident], threshold: float = CAMPAIGN_THRESHOLD) -> list[Campaign]:
     attackers = [incident.detection for incident in incidents if incident.detection.verdict.is_attacker]
     if len(attackers) < 2:
@@ -53,6 +65,18 @@ def correlate(incidents: list[Incident], threshold: float = CAMPAIGN_THRESHOLD) 
 
 def labels_by_actor(campaigns: list[Campaign]) -> dict[str, str]:
     return {actor: campaign.label for campaign in campaigns for actor in campaign.actors}
+
+
+def context_by_actor(incidents: list[Incident],
+                     threshold: float = CAMPAIGN_THRESHOLD) -> dict[str, CampaignContext]:
+    """Map each campaigned actor to its own view of the operation, for the brain.
+    A lone actor is absent from the map — it has no campaign to reason about."""
+    contexts: dict[str, CampaignContext] = {}
+    for campaign in correlate(incidents, threshold):
+        for actor in campaign.actors:
+            peers = tuple(other for other in campaign.actors if other != actor)
+            contexts[actor] = CampaignContext(campaign.label, peers)
+    return contexts
 
 
 def _link(vectors: list[dict], threshold: float) -> list[list[int]]:

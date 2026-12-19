@@ -30,6 +30,7 @@ from .llm import Llm
 from .response import Stance
 
 if TYPE_CHECKING:
+    from .campaign import CampaignContext
     from .incident import Incident
 
 _SYSTEM = (
@@ -42,7 +43,10 @@ _SYSTEM = (
     "code on the attacker's machine. Also choose the response you would take, from: "
     "observe (watch only), warn (alert the operator), slow (tarpit his requests), "
     "decoy (route him to a decoy and collect). It may agree with the one already "
-    "taken or differ — justify a difference in the recommendation. Reply with ONLY a "
+    "taken or differ — justify a difference in the recommendation. If the actor is "
+    "linked to others as a campaign, treat that as a behavioral lead (not proof — "
+    "different operators can run the same tool) and factor it into intent and "
+    "recommendation. Reply with ONLY a "
     'JSON object with keys "summary", "intent", "recommendation", "stance" (one of '
     'observe/warn/slow/decoy), "confidence" (one of low/medium/high). Each text '
     "value is one or two plain sentences."
@@ -68,34 +72,34 @@ class Analyst:
         self._cache: dict[str, Assessment] = {}
         self._lock = threading.Lock()
 
-    def assess(self, incident: Incident) -> Assessment:
+    def assess(self, incident: Incident, campaign: CampaignContext | None = None) -> Assessment:
         """Return the assessment, computing and caching it on first sight."""
-        key = _cache_key(incident)
+        key = _cache_key(incident, campaign)
         with self._lock:
             cached = self._cache.get(key)
         if cached is not None:
             return cached
-        assessment = assess(incident, self._llm)
+        assessment = assess(incident, self._llm, campaign)
         with self._lock:
             self._cache[key] = assessment
         return assessment
 
-    def cached(self, incident: Incident) -> Assessment | None:
+    def cached(self, incident: Incident, campaign: CampaignContext | None = None) -> Assessment | None:
         """Return the assessment only if already computed — never blocks."""
         with self._lock:
-            return self._cache.get(_cache_key(incident))
+            return self._cache.get(_cache_key(incident, campaign))
 
 
-def assess(incident: Incident, llm: Llm | None) -> Assessment:
+def assess(incident: Incident, llm: Llm | None, campaign: CampaignContext | None = None) -> Assessment:
     if llm is not None:
-        written = _ask(incident, llm)
+        written = _ask(incident, llm, campaign)
         if written is not None:
             return written
-    return _heuristic(incident)
+    return _heuristic(incident, campaign)
 
 
-def _ask(incident: Incident, llm: Llm) -> Assessment | None:
-    reply = llm.complete(_SYSTEM, _facts(incident))
+def _ask(incident: Incident, llm: Llm, campaign: CampaignContext | None) -> Assessment | None:
+    reply = llm.complete(_SYSTEM, _facts(incident, campaign))
     fields = _parse(reply)
     if fields is None:
         return None
@@ -109,7 +113,7 @@ def _ask(incident: Incident, llm: Llm) -> Assessment | None:
     )
 
 
-def _facts(incident: Incident) -> str:
+def _facts(incident: Incident, campaign: CampaignContext | None = None) -> str:
     detection, response = incident.detection, incident.response
     lines = [
         f"actor: {detection.actor}",
@@ -118,6 +122,11 @@ def _facts(incident: Incident) -> str:
         f"requests in this window: {len(detection.requests)}",
         "evidence: " + ("; ".join(detection.verdict.evidence) or "none"),
     ]
+    if campaign is not None:
+        lines.append(
+            f"campaign: behaviorally linked to {len(campaign.peers)} other flagged "
+            f"actor(s) as campaign {campaign.label} ({', '.join(campaign.peers)}) — "
+            "a lead, not proof; different operators can run the same tool")
     if detection.identity is not None:
         lines.append(f"memory: seen before, {detection.identity.sightings} sightings")
     if response is not None:
@@ -130,7 +139,7 @@ def _facts(incident: Incident) -> str:
     return "\n".join(lines)
 
 
-def _heuristic(incident: Incident) -> Assessment:
+def _heuristic(incident: Incident, campaign: CampaignContext | None = None) -> Assessment:
     detection, response = incident.detection, incident.response
     verdict = detection.verdict
     if not verdict.is_attacker:
@@ -144,10 +153,16 @@ def _heuristic(incident: Incident) -> Assessment:
         )
     lead = verdict.evidence[0] if verdict.evidence else "automated hostile behavior"
     origin = incident.revealed_origin
+    summary = f"Automated {verdict.mode} activity over {len(detection.requests)} requests — {lead}."
+    recommendation = _heuristic_recommendation(response, origin)
+    if campaign is not None:
+        summary += f" Part of a {campaign.size}-actor campaign ({campaign.label})."
+        recommendation += (f" Correlate with the {len(campaign.peers)} linked actor(s) "
+                           "and treat them as one operation — a behavioral lead, not proof.")
     return Assessment(
-        summary=f"Automated {verdict.mode} activity over {len(detection.requests)} requests — {lead}.",
+        summary=summary,
         intent=_heuristic_intent(verdict.mode),
-        recommendation=_heuristic_recommendation(response, origin),
+        recommendation=recommendation,
         confidence=_heuristic_confidence(verdict.score, origin is not None),
         stance=_taken_stance(incident),
         source="heuristic",
@@ -215,8 +230,10 @@ def _parse(reply: str | None) -> dict | None:
     return fields
 
 
-def _cache_key(incident: Incident) -> str:
-    """Recompute only when the picture materially changes — escalation or a bite."""
+def _cache_key(incident: Incident, campaign: CampaignContext | None = None) -> str:
+    """Recompute only when the picture materially changes — escalation, a bite, or
+    a shift in the campaign the actor belongs to."""
     response = incident.response
     stance = response.label if response is not None else "none"
-    return f"{incident.detection.actor}:{stance}:{len(incident.touches)}"
+    camp = f"{campaign.label}x{campaign.size}" if campaign is not None else "none"
+    return f"{incident.detection.actor}:{stance}:{len(incident.touches)}:{camp}"

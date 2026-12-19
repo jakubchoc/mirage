@@ -40,6 +40,7 @@ from . import evidence
 from .agentbait import BEACON_ROOT, AgentBait
 from .appmodel import learn
 from .brain import Analyst, assess
+from .campaign import context_by_actor
 from .dashboard import render
 from .decoy import mint
 from .edge import DEFAULT_EDGE_HOST, DEFAULT_EDGE_PORT, Edge, serve_edge
@@ -166,7 +167,8 @@ def _scan(args: argparse.Namespace) -> None:
         engine.add(record)
     incidents = engine.incidents()
     analyst = Analyst(from_env())
-    assessments = {incident.detection.actor: analyst.assess(incident)
+    contexts = context_by_actor(incidents)
+    assessments = {incident.detection.actor: analyst.assess(incident, contexts.get(incident.detection.actor))
                    for incident in incidents if incident.detection.verdict.is_attacker}
     with open(args.output, "w", encoding="utf-8") as handle:
         handle.write(render(incidents, assessments=assessments))
@@ -398,11 +400,13 @@ def _evidence(args: argparse.Namespace) -> None:
         return
 
     secret = load_or_create()
+    contexts = context_by_actor(incidents)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     print(f"building {len(incidents)} signed forensic packages in {out}/:\n")
     for incident in incidents:
-        package = evidence.build(incident, secret, assessment=assess(incident, None))
+        campaign = contexts.get(incident.detection.actor)
+        package = evidence.build(incident, secret, assessment=assess(incident, None, campaign))
         path = out / f"{package.case_id}.json"
         path.write_text(evidence.to_json(package), encoding="utf-8")
         intact, reason = evidence.verify(package, secret)
@@ -432,9 +436,11 @@ def _request_logger(path: str):
 def _warm(engine: Engine, analyst: Analyst, interval: float = 5.0) -> None:
     """Keep the analyst cache warm out-of-band, so the console never waits on the LLM."""
     while True:
-        for incident in engine.incidents():
+        incidents = engine.incidents()
+        contexts = context_by_actor(incidents)
+        for incident in incidents:
             if incident.detection.verdict.is_attacker:
-                analyst.assess(incident)
+                analyst.assess(incident, contexts.get(incident.detection.actor))
         time.sleep(interval)
 
 

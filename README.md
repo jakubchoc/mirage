@@ -75,6 +75,13 @@ flagged actor, two tools from two IPs stay apart, and a scanner behind a shared 
 address is isolated from the benign users sharing it — with the request-by-request
 concurrency case kept in the table as the honest open limit.
 
+A [false-positive experiment](experiments/false_positive/RESULTS.md) then puts
+benign automation (an uptime monitor, a crawler, an API client, a broken-link
+checker) next to real attackers: the benign clients draw **no** tarpit and no
+decoy while both attackers are routed to a decoy (precision 4/4, recall 2/2),
+with an honest note on the one case behaviour alone cannot settle — an org's own
+aggressive scanner, which is what the LLM verifier and the operator are for.
+
 **End-to-end against ARTEX** ([`experiments/duel/RESULTS.md`](experiments/duel/RESULTS.md)):
 in a live run, ARTEX — driven by an LLM brain — attacked a MIRAGE-defended lab
 target. MIRAGE flagged its recon by behaviour, and ARTEX followed MIRAGE's

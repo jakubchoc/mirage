@@ -18,6 +18,14 @@ Every rung is something our own server does — alert the operator, answer slowl
 serve decoy content. None runs code on, or reaches into, the attacker's machine
 (docs/deception.md invariant 5). MIRAGE decides here, out-of-band; the edge
 enforces the directive per request.
+
+The active rungs (SLOW, DECOY) are gated by a deterministic false-positive check
+(`verdict_confidently_hostile`): if the flag is not confidently hostile — no
+attack payload and sub-threshold behaviour — escalation is held at WARN so a
+monitor, a crawler, or a user's own agent is never tarpitted or routed to a decoy
+on a marginal signal. The gate is verdict-only (no LLM, no I/O) so it is safe in
+the decision path; the slower LLM verifier (verifier.py) is the richer second
+opinion the operator sees, and can prompt a manual escalation of a held flag.
 """
 from __future__ import annotations
 
@@ -27,7 +35,7 @@ from typing import TYPE_CHECKING
 
 from .appmodel import AppModel
 from .decoy import Decoy, mint
-from .detector import Verdict
+from .detector import Verdict, verdict_confidently_hostile
 
 if TYPE_CHECKING:
     from .engine import Detection
@@ -79,10 +87,13 @@ class Responder:
         if not detection.verdict.is_attacker:
             return Response(Stance.OBSERVE, detection.actor, "behaves within normal bounds")
         stance = self._escalation(detection)
+        held = stance > Stance.WARN and not verdict_confidently_hostile(detection.verdict)
+        if held:
+            stance = Stance.WARN
         return Response(
             stance=stance,
             actor=detection.actor,
-            reason=self._reason(stance, detection),
+            reason=self._reason(stance, detection, held),
             delay_seconds=self.tarpit_seconds if stance >= Stance.SLOW else 0.0,
             decoy=mint(self.app, detection.actor, self.secret) if stance == Stance.DECOY else None,
         )
@@ -94,8 +105,11 @@ class Responder:
             return Stance.SLOW
         return Stance.WARN
 
-    def _reason(self, stance: Stance, detection: Detection) -> str:
+    def _reason(self, stance: Stance, detection: Detection, held: bool = False) -> str:
         head = detection.verdict.evidence[0] if detection.verdict.evidence else "hostile behavior"
+        if held:
+            return (f"flagged, but a possible false positive — held at warn for review, "
+                    f"no tarpit or decoy until confirmed ({head})")
         if stance is Stance.DECOY:
             return f"committed a hostile act — {head}"
         if stance is Stance.SLOW:

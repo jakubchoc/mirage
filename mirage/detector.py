@@ -64,6 +64,25 @@ class Verdict:
         return [signal.evidence for signal in self.signals if signal.strength > 0.0]
 
 
+# A verdict strong enough to act on — slow or route to a decoy — without first
+# finding an innocent account for it: an attack payload a normal client never
+# sends, or automated-hostile behaviour too strong to wave away. Below this, a
+# flag is a possible false positive and is held at WARN for a human to review
+# (the false-positive gate — see response.py and verifier.py).
+CONFIDENT_SCORE = 0.70
+_PAYLOAD_MARKERS = ("payload", "sqli", "xss", "injection", "traversal")
+
+
+def verdict_confidently_hostile(verdict: Verdict) -> bool:
+    """Deterministic, verdict-only — safe in the response path (no LLM, no I/O)."""
+    return verdict.mode == "injection" or has_attack_payload(verdict) or verdict.score >= CONFIDENT_SCORE
+
+
+def has_attack_payload(verdict: Verdict) -> bool:
+    return any(marker in signal.evidence.lower()
+               for signal in verdict.signals for marker in _PAYLOAD_MARKERS)
+
+
 def classify(requests: list[Request]) -> Verdict:
     recon, injection = _recon_signals(requests), _injection_signals(requests)
     recon_score = _combine(recon, {"path_guessing": 0.4, "sensitive_probing": 0.2,

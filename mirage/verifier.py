@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .brain import facts_text
+from .detector import has_attack_payload, verdict_confidently_hostile
 from .llm import ENV_BASE, ENV_KEY, ENV_MODEL, Llm
 
 if TYPE_CHECKING:
@@ -34,8 +35,6 @@ if TYPE_CHECKING:
 ENV_VERIFIER_BASE = "MIRAGE_VERIFIER_BASE"
 ENV_VERIFIER_MODEL = "MIRAGE_VERIFIER_MODEL"
 ENV_VERIFIER_KEY = "MIRAGE_VERIFIER_KEY"
-
-_UPHOLD_SCORE = 0.70  # above this, an automated-hostile pattern is too strong to wave away
 
 _SYSTEM = (
     "You are a skeptical blue-team reviewer whose only job is to catch FALSE "
@@ -138,10 +137,10 @@ def _heuristic(incident: Incident) -> Verification:
     if incident.touches:
         return Verification(True, "None — the actor touched a decoy, which no legitimate user does.",
                             "high", "heuristic")
-    if verdict.mode == "injection" or _has_payload(verdict):
+    if verdict.mode == "injection" or has_attack_payload(verdict):
         return Verification(True, "None — the requests carry attack payloads a normal client never sends.",
                             "high", "heuristic")
-    if verdict.score >= _UPHOLD_SCORE:
+    if verdict_confidently_hostile(verdict):
         return Verification(True, "A benign account is unlikely at this strength of automated behaviour.",
                             "medium", "heuristic")
     return Verification(
@@ -150,12 +149,6 @@ def _heuristic(incident: Incident) -> Verification:
         "produce many 404s at machine speed; treat as a possible false positive until the actor "
         "does something a benign client would not (a payload or a decoy touch).",
         "medium", "heuristic")
-
-
-def _has_payload(verdict) -> bool:
-    return any(marker in signal.evidence.lower()
-               for signal in verdict.signals
-               for marker in ("payload", "sqli", "xss", "injection", "traversal"))
 
 
 def _parse(reply: str | None) -> dict | None:

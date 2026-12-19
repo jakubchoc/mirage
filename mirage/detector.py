@@ -19,16 +19,28 @@ from __future__ import annotations
 import re
 import statistics
 from dataclasses import dataclass
+from urllib.parse import unquote
 
 from .fingerprint import SENSITIVE_PATH, Request
 
 ATTACKER_THRESHOLD = 0.5
 
-# Obvious injection / traversal markers in the raw request line. A single strong
-# hit is close to definitive, so this mode weights the marker heavily.
+# Obvious injection / traversal markers. The path is URL-decoded before matching
+# (see _injection_signals), so an attacker who encodes ' as %27 or a space as %20
+# gains nothing, and the patterns stay readable. A bare quote is NOT a marker: a
+# name like "O'Brien" is not an attack, so a quote counts only when it breaks out
+# into SQL syntax (' OR, '--, ';, '=). That keeps the signal strong enough for the
+# response ladder to weight it heavily without false positives.
 PAYLOAD_MARKER = re.compile(
-    r"""('|%27|\bunion\b|\bselect\b.+\bfrom\b|\bor\b\s+\d+\s*=\s*\d+|
-         <script|%3cscript|\.\./|\.\.%2f|;\s*--|/\*|\bdrop\b\s+\btable\b)""",
+    r"""
+      ['"] \s* (\bor\b | \band\b | \bunion\b | \bselect\b | -- | \# | ; | = | \))  # quoted SQLi break-out
+    | \bunion\b \s+ \bselect\b              # UNION SELECT
+    | \bselect\b .+ \bfrom\b                # SELECT ... FROM
+    | \bor\b \s+ \d+ \s* = \s* \d+          # OR 1=1
+    | <script                               # XSS
+    | \.\./                                 # path traversal
+    | ;\s*-- | /\* | \bdrop\b \s+ \btable\b # stacked comment / DROP TABLE
+    """,
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -85,7 +97,7 @@ def _recon_signals(requests: list[Request]) -> tuple[Signal, ...]:
 
 
 def _injection_signals(requests: list[Request]) -> tuple[Signal, ...]:
-    payloads = _fraction(PAYLOAD_MARKER.search(request.path) for request in requests)
+    payloads = _fraction(PAYLOAD_MARKER.search(unquote(request.path)) for request in requests)
     pace = _automation_pace(requests)
     return (
         Signal("injection_payloads", payloads,

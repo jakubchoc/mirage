@@ -2,25 +2,42 @@
 
 **An open-source, self-hosted autonomous blue-team defender.**
 
-MIRAGE fights attackers by their **behavior, not their identity**. Attackers
-hide behind VPS → VPN → Tor, so their IP is worthless and chasing it is both
-walled and illegal. But they *must* interact with your system, and *how* they
-behave leaves a stable fingerprint that survives IP/VPN/Tor churn.
+MIRAGE doesn't chase the attacker's identity. Attackers hide behind
+VPS → VPN → Tor, so their IP is worthless and chasing it is both walled and
+illegal. Instead MIRAGE **marks** them: how a client behaves decides *who* is
+worth a decoy, a touch on that decoy is a zero-false-positive hostile signal, and
+the decoy carries a secret-keyed token that ties that touch — and any later reuse
+of it — back to the same attacker across IP, VPN, and Tor. That link is a
+cryptographic match, not a behavioral guess.
 
-> **Don't chase the person. Fight the behavior.**
+> **Don't chase the person. Let the bait name him.**
+
+Behavioral fingerprinting is the **router**, not the proof: it need not be
+perfect, only good enough to decide who gets a decoy. The keyed token is what
+proves identity.
 
 It is the **blue sibling of [ARTEX](https://github.com/jakubchoc/ARTEX)**
 (autonomous red team): same spirit, opposite side — OSS, self-hosted,
 bring-your-own-LLM. Not a product; a public repo.
 
 ## Three pillars
-1. **Behavioral fingerprinting** — a stable `actor-hash` from how a client
-   behaves (request sequences, timing, header order, tool artifacts), robust to
-   IP changes.
-2. **Deception** — a believable fake surface woven into the app; a touch on it
-   is a zero-false-positive hostile signal.
+1. **Behavioral fingerprinting (the router)** — from how a client behaves
+   (request volume, how often it probes missing or sensitive paths, pacing,
+   burstiness, path depth) MIRAGE recognizes the *tool and playbook*, enough to
+   decide who is worth a decoy. It identifies the automation, not the human — see
+   the honest limit below.
+2. **Deception (the proof)** — a believable, app-native fake surface woven into
+   the app. A touch on it is a zero-false-positive hostile signal, and the
+   secret-keyed token it carries re-identifies the same attacker on any later
+   reuse — across IP, VPN, and Tor.
 3. **Autonomous AI brain** — correlates, hypothesizes, decides a response, and
-   learns. Defensive planner/worker, the mirror of ARTEX.
+   learns. Defensive analyst/planner, the mirror of ARTEX (advisory in v1).
+
+> **Honest limit.** The behavioral fingerprint identifies the *tool and its
+> configuration*, not the person: two operators running the same scanner with the
+> same wordlist read as one actor, and one operator who switches from a scanner to
+> manual probing reads as two. That is why the fingerprint only *routes* — the
+> keyed token, not behavior, is what re-identifies an attacker across IP/VPN/Tor.
 
 ## Status
 **De-risk done; the detection spine runs.** We first proved the core assumption —

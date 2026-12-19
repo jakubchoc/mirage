@@ -7,9 +7,10 @@ the window and the process.
 
 A known actor is stored as the running centroid of its behavioral fingerprint.
 On each sighting, the incoming fingerprint is compared against every known actor
-(standardized together, so unlike feature scales compare fairly); if the nearest
-is within the recognition threshold it is the same actor returning — its centroid
-and sighting count are updated — otherwise a new actor is remembered.
+on fixed per-feature scales (fingerprint.rescale), so a distance means the same
+thing regardless of how many actors memory holds; if the nearest is within the
+recognition threshold it is the same actor returning — its centroid and sighting
+count are updated — otherwise a new actor is remembered.
 
 Storage is SQLite: one file, no server, part of the standard library, true to
 MIRAGE's simple-install rule. The store is deliberately small and swappable, so a
@@ -31,15 +32,15 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .fingerprint import FEATURE_NAMES, Vector, distance, standardize
+from .fingerprint import FEATURE_NAMES, Vector, distance, rescale
 
 DEFAULT_DB = Path.home() / ".mirage" / "actors.db"
 
-# Standardized-distance bar for calling two sightings the same actor. Tuned on the
-# Layer-0 captures, where a re-seen actor lands near 0 and distinct actors sit
-# above ~2.3; 1.5 separates them while erring toward "new" (a defender must never
-# misattribute). The honest hard part — wants retuning on real repeat traffic.
-RECOGNITION_THRESHOLD = 1.5
+# Fixed-scale distance bar for calling two sightings the same actor. On the Layer-0
+# captures a returning actor lands near 0 and most distinct actors sit above ~1.5;
+# 1.3 separates them while erring toward "new" (a defender must never misattribute).
+# The honest hard part — provisional, wants retuning on real repeat traffic.
+RECOGNITION_THRESHOLD = 1.3
 
 
 @dataclass(frozen=True)
@@ -81,10 +82,10 @@ class ActorMemory:
         Used by the live console, which recomputes on every refresh — learning
         here would drift centroids and inflate sightings on each read.
         """
-        match, _ = self._nearest(vector, self._load())
+        match, nearest = self._nearest(vector, self._load())
         if match is None:
             return None
-        return Recognition(_label(match.row_id), True, 0.0, match.sightings)
+        return Recognition(_label(match.row_id), True, nearest, match.sightings)
 
     def recognize(self, vector: Vector, now: float | None = None) -> Recognition:
         now = time.time() if now is None else now
@@ -108,9 +109,8 @@ class ActorMemory:
     def _nearest(self, vector: Vector, known: list[_KnownActor]) -> tuple[_KnownActor | None, float]:
         if not known:
             return None, float("inf")
-        scaled = standardize([actor.vector for actor in known] + [vector])
-        query = scaled[-1]
-        distances = [(distance(query, scaled[index]), known[index]) for index in range(len(known))]
+        query = rescale(vector)
+        distances = [(distance(query, rescale(actor.vector)), actor) for actor in known]
         nearest_distance, nearest_actor = min(distances, key=lambda pair: pair[0])
         if nearest_distance <= self._threshold:
             return nearest_actor, nearest_distance

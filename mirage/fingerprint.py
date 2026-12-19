@@ -39,6 +39,29 @@ Weights = dict[str, float]
 # (roughly 0.8..4) and stops one feature from dominating on thin evidence.
 NOISE_PRIOR = 0.25
 
+# Fixed per-feature scales for population-independent comparison. Standardizing
+# against the current set of actors makes a distance depend on how many actors are
+# being compared: with one known actor the z-scores collapse to ±1 and a returning
+# attacker always looks new. These scales are constant — one "unit" of difference
+# per feature — so a distance means the same thing whether memory holds one actor
+# or ten thousand. Ratio features span [0, 1] (a quarter-range step); request count,
+# pacing and depth take a nominal typical spread. Provisional, sanity-checked on the
+# Layer-0 captures; wants retuning on real repeat traffic.
+FEATURE_SCALE = {
+    "request_count": 15.0,
+    "sensitive_ratio": 0.25,
+    "not_found_ratio": 0.25,
+    "median_gap": 0.5,
+    "burstiness": 0.4,
+    "mean_depth": 0.5,
+}
+
+
+def rescale(vector: Vector) -> Vector:
+    """Map a raw fingerprint onto fixed per-feature scales, so distances between
+    two vectors never depend on the population they are compared within."""
+    return {name: vector[name] / FEATURE_SCALE[name] for name in FEATURE_NAMES}
+
 
 @dataclass(frozen=True)
 class Request:

@@ -36,6 +36,12 @@ SUSTAINED_SCORE = 0.65
 COMMITTED_SCORE = 0.80
 TARPIT_SECONDS = 8.0
 
+# A single stray payload is not a committed attack — one quoted string in an
+# otherwise ordinary session should never route a user to a decoy. DECOY on
+# injection asks for a systematic run: at least this fraction of the actor's
+# requests carried a real payload.
+COMMITTED_PAYLOAD_RATIO = 0.3
+
 
 class Stance(IntEnum):
     OBSERVE = 0
@@ -103,7 +109,7 @@ def _committed_hostile_act(verdict: Verdict) -> bool:
     if verdict.score >= COMMITTED_SCORE:
         return True
     return verdict.mode == "injection" and any(
-        signal.name == "injection_payloads" and signal.strength > 0.0
+        signal.name == "injection_payloads" and signal.strength >= COMMITTED_PAYLOAD_RATIO
         for signal in verdict.signals
     )
 

@@ -78,6 +78,23 @@ are never shared-cached (`CF-Cache-Status: DYNAMIC`).
 - Full concept and roadmap: [`CONCEPT.md`](CONCEPT.md)
 - How MIRAGE sits vs existing work (Thinkst, F5 Shape, deception grids, LLM-agent honeypots): [`docs/prior-art.md`](docs/prior-art.md)
 
+## Try it in 30 seconds
+A real attack capture ships with the repo — the live ARTEX duel
+([`experiments/duel/`](experiments/duel/RESULTS.md)). Run the whole pipeline on it
+from the repo root, no install, no LLM:
+
+```bash
+python -m mirage scan experiments/duel/capture_artex.jsonl report.html  # cluster + explained verdicts -> open report.html
+python -m mirage respond experiments/duel/capture_artex.jsonl           # the graded response per flagged actor
+python -m mirage watermark experiments/duel/capture_artex.jsonl         # link a later exploit back to its recon
+python -m mirage agentbait experiments/duel/capture_artex.jsonl         # the beacon ARTEX followed, marking itself an agent
+python -m mirage evidence experiments/duel/capture_artex.jsonl          # a signed, tamper-evident package per actor
+```
+
+`scan` flags three of ARTEX's recon sessions; `agentbait` replays the beacon it
+actually followed in the duel. Configure an LLM (below) and the brain's
+assessment and decoy content turn from deterministic to written.
+
 ## Run it
 Python 3, standard library only — no install, no dependencies. From the repo root:
 

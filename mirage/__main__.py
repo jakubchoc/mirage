@@ -49,7 +49,7 @@ from .fingerprint import extract_features
 from .ingest import read_all
 from .llm import from_env
 from .memory import DEFAULT_DB, ActorMemory
-from .mimicry import body_for
+from .mimicry import body_for, previews_for
 from .response import Responder, Stance
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
@@ -143,8 +143,9 @@ def main() -> None:
 
 
 def _watch(args: argparse.Namespace) -> None:
+    responder = _responder(_safe_read(args.logfile))
     engine = Engine(window=args.window, memory=_known_actors(),
-                    responder=_responder(_safe_read(args.logfile)), tripwire=Tripwire())
+                    responder=responder, tripwire=Tripwire())
     threading.Thread(
         target=engine.ingest_loop,
         args=(args.logfile,),
@@ -155,14 +156,15 @@ def _watch(args: argparse.Namespace) -> None:
     threading.Thread(target=_warm, args=(engine, analyst), daemon=True).start()
     print(f"MIRAGE watching {args.logfile} — console at http://{args.host}:{args.port}")
     try:
-        serve(engine, host=args.host, port=args.port, analyst=analyst)
+        serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app)
     except KeyboardInterrupt:
         pass
 
 
 def _scan(args: argparse.Namespace) -> None:
     records = read_all(args.logfile)
-    engine = Engine(memory=_known_actors(), responder=_responder(records), tripwire=Tripwire())
+    responder = _responder(records)
+    engine = Engine(memory=_known_actors(), responder=responder, tripwire=Tripwire())
     for record in records:
         engine.add(record)
     incidents = engine.incidents()
@@ -176,8 +178,9 @@ def _scan(args: argparse.Namespace) -> None:
         actor = incident.detection.actor
         assessments[actor] = analyst.assess(incident, contexts.get(actor))
         packages[actor] = evidence.build(incident, secret, assessment=assessments[actor])
+    previews = previews_for(responder.app, incidents)
     with open(args.output, "w", encoding="utf-8") as handle:
-        handle.write(render(incidents, assessments=assessments, evidence=packages))
+        handle.write(render(incidents, assessments=assessments, evidence=packages, decoy_previews=previews))
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     print(f"wrote {args.output}: {len(incidents)} actors discovered, {flagged} flagged attacker")
 
@@ -297,7 +300,7 @@ def _trap(args: argparse.Namespace) -> None:
     print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response hides a GET {BEACON_ROOT}/<token>")
     print(f"  curl {base}{BEACON_ROOT}/<token-from-A>                 # following it marks the caller as an AI agent")
     try:
-        serve(engine, host=args.host, port=args.port, analyst=analyst)
+        serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app)
     except KeyboardInterrupt:
         pass
 

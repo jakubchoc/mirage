@@ -21,9 +21,13 @@ from __future__ import annotations
 
 import json
 import os
+from typing import TYPE_CHECKING
 
 from .appmodel import AppModel
 from .decoy import Decoy
+
+if TYPE_CHECKING:
+    from .incident import Incident
 
 ENV_DECOY_HOST = "MIRAGE_DECOY_HOST"
 _DEFAULT_HOST = "decoy.invalid"  # RFC 2606 reserved — never resolves to a real host
@@ -39,6 +43,17 @@ def body_for(app: AppModel, decoy: Decoy, llm=None) -> str:
         if body is not None:
             return body
     return _fallback(decoy, bait)
+
+
+def previews_for(app: AppModel, incidents: list[Incident], llm=None) -> dict[str, tuple[str, str]]:
+    """Map each actor that has a decoy to its (path, body) — for the console preview.
+    Deterministic by default (llm=None): instant and safe to compute off the request path."""
+    previews = {}
+    for incident in incidents:
+        decoy = incident.response.decoy if incident.response is not None else None
+        if decoy is not None:
+            previews[incident.detection.actor] = (decoy.path, body_for(app, decoy, llm))
+    return previews
 
 
 class _Bait:

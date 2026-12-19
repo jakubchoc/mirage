@@ -41,5 +41,32 @@ class DashboardEvidenceTests(unittest.TestCase):
         self.assertNotIn("Evidence (for a report)", render([_clean()], evidence={}))
 
 
+class ExportTests(unittest.TestCase):
+    def test_live_console_offers_a_download_link(self):
+        incident = _flagged()
+        page = render([incident], evidence={"actor 01": build(incident, SECRET)}, live=True)
+        self.assertIn('class="dl"', page)
+        self.assertIn("/evidence/actor%2001.json", page)
+
+    def test_static_report_points_at_the_cli_instead(self):
+        incident = _flagged()
+        page = render([incident], evidence={"actor 01": build(incident, SECRET)}, live=False)
+        self.assertNotIn('class="dl"', page)
+        self.assertIn("python -m mirage evidence", page)
+
+
+class DecoyPreviewTests(unittest.TestCase):
+    def test_the_card_previews_the_decoy_body(self):
+        incident = _flagged()
+        preview = {"actor 01": ("/products/credentials.bak", "db_password=hunter2 # token abc123")}
+        page = render([incident], decoy_previews=preview)
+        self.assertIn("Decoy served (preview)", page)
+        self.assertIn("/products/credentials.bak", page)
+        self.assertIn("db_password=hunter2", page)
+
+    def test_no_decoy_means_no_preview(self):
+        self.assertNotIn("Decoy served (preview)", render([_flagged()]))
+
+
 if __name__ == "__main__":
     unittest.main()

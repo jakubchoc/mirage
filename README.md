@@ -104,6 +104,7 @@ Python 3, standard library only — no install, no dependencies. From the repo r
 
 ```bash
 # follow a live request log and serve the console at http://127.0.0.1:8600
+# (each flagged actor's card previews the decoy served and downloads its signed evidence package)
 python -m mirage watch <logfile>
 
 # classify a finished log once and write an HTML report

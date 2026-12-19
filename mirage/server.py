@@ -8,17 +8,21 @@ view of their own instance, not a public surface.
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 from . import evidence
+from .appmodel import AppModel
 from .brain import Analyst
 from .campaign import context_by_actor
 from .dashboard import render
 from .engine import Engine
+from .mimicry import previews_for
 from .secret import load_or_create
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8600
 REFRESH_SECONDS = 3
+_EVIDENCE_ROUTE = "/evidence/"
 
 # A forensic package is pure hashing (no LLM), but rebuilding it every refresh
 # would restamp its signature each time. Cache per actor+state so the previewed
@@ -27,25 +31,47 @@ _EVIDENCE_CACHE: dict[str, evidence.EvidencePackage] = {}
 
 
 def serve(engine: Engine, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
-          analyst: Analyst | None = None) -> None:
-    handler = _make_handler(engine, analyst)
+          analyst: Analyst | None = None, app: AppModel | None = None) -> None:
+    handler = _make_handler(engine, analyst, app)
     ThreadingHTTPServer((host, port), handler).serve_forever()
 
 
-def _make_handler(engine: Engine, analyst: Analyst | None) -> type[BaseHTTPRequestHandler]:
+def _make_handler(engine: Engine, analyst: Analyst | None,
+                  app: AppModel | None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            if self.path.split("?", 1)[0] not in ("/", "/index.html"):
+            path = self.path.split("?", 1)[0]
+            if path in ("/", "/index.html"):
+                self._console()
+            elif path.startswith(_EVIDENCE_ROUTE) and path.endswith(".json"):
+                self._download(unquote(path[len(_EVIDENCE_ROUTE):-len(".json")]))
+            else:
                 self.send_error(404)
-                return
+
+        def _console(self) -> None:
             incidents = engine.incidents()
             assessments = _assessments(incidents, analyst)
             packages = _evidence_packages(incidents, assessments)
-            body = render(incidents, refresh_seconds=REFRESH_SECONDS,
-                          assessments=assessments, evidence=packages).encode("utf-8")
+            previews = previews_for(app, incidents) if app is not None else {}
+            body = render(incidents, refresh_seconds=REFRESH_SECONDS, assessments=assessments,
+                          evidence=packages, decoy_previews=previews, live=True).encode("utf-8")
+            self._send(body, "text/html; charset=utf-8")
+
+        def _download(self, actor: str) -> None:
+            incidents = engine.incidents()
+            package = _evidence_packages(incidents, _assessments(incidents, analyst)).get(actor)
+            if package is None:
+                self.send_error(404)
+                return
+            self._send(evidence.to_json(package).encode("utf-8"), "application/json; charset=utf-8",
+                       {"Content-Disposition": f'attachment; filename="{package.case_id}.json"'})
+
+        def _send(self, body: bytes, content_type: str, extra: dict | None = None) -> None:
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            for name, value in (extra or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 

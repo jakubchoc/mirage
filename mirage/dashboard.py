@@ -18,6 +18,7 @@ import html
 import statistics
 import time
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 from .campaign import correlate, labels_by_actor
 from .fingerprint import SENSITIVE_PATH, Request
@@ -60,16 +61,20 @@ _STANCE_CLASS = {Stance.WARN: "warn", Stance.SLOW: "slow", Stance.DECOY: "decoy"
 
 def render(incidents: list[Incident], refresh_seconds: int = 0,
            assessments: dict[str, Assessment] | None = None,
-           evidence: dict[str, EvidencePackage] | None = None) -> str:
+           evidence: dict[str, EvidencePackage] | None = None,
+           decoy_previews: dict[str, tuple[str, str]] | None = None,
+           live: bool = False) -> str:
     assessments = assessments or {}
     evidence = evidence or {}
+    decoy_previews = decoy_previews or {}
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     campaigns = correlate(incidents)
     campaign_of = labels_by_actor(campaigns)
     rows = "".join(
         _incident(incident, index, assessments.get(incident.detection.actor),
                   campaign_of.get(incident.detection.actor),
-                  evidence.get(incident.detection.actor))
+                  evidence.get(incident.detection.actor),
+                  decoy_previews.get(incident.detection.actor), live)
         for index, incident in enumerate(incidents)
     ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
@@ -103,7 +108,8 @@ def _icon(name: str) -> str:
 
 
 def _incident(incident: Incident, index: int, assessment: Assessment | None,
-              campaign: str | None, package: EvidencePackage | None = None) -> str:
+              campaign: str | None, package: EvidencePackage | None = None,
+              decoy_preview: tuple[str, str] | None = None, live: bool = False) -> str:
     detection = incident.detection
     verdict = detection.verdict
     stats = _session_stats(detection.requests)
@@ -134,20 +140,32 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
         {_analyst(assessment, incident.response.label if incident.response else None)}
         <div class="story">{_story(incident)}</div>
         <div class="section"><div class="section-title">Why flagged</div>{_evidence(verdict)}</div>
+        {_decoy_preview_section(decoy_preview)}
         <div class="section"><div class="section-title">What the decoy revealed</div>{_intel(incident)}</div>
-        {_evidence_section(package)}
+        {_evidence_section(package, live)}
       </td></tr>"""
     return f'<tbody class="incident">{head}{detail}</tbody>'
 
 
-def _evidence_section(package: EvidencePackage | None) -> str:
+def _decoy_preview_section(preview: tuple[str, str] | None) -> str:
+    if preview is None:
+        return ""
+    path, body = preview
+    snippet = body if len(body) <= 900 else body[:900] + "\n…"
+    return (f'<div class="section"><div class="section-title">Decoy served (preview)</div>'
+            f'<p class="muted">The app-native fake planted at <span class="mono">{html.escape(path)}</span>'
+            f' — a representative deterministic render; a live decoy is LLM-written when a model is configured.</p>'
+            f'<pre class="decoy-body">{html.escape(snippet)}</pre></div>')
+
+
+def _evidence_section(package: EvidencePackage | None, live: bool = False) -> str:
     if package is None:
         return ""
     return (f'<div class="section"><div class="section-title">Evidence (for a report)</div>'
-            f'{_evidence_package(package)}</div>')
+            f'{_evidence_package(package, live)}</div>')
 
 
-def _evidence_package(package: EvidencePackage) -> str:
+def _evidence_package(package: EvidencePackage, live: bool = False) -> str:
     origin = next((fact.detail for fact in package.facts
                    if fact.kind == "decoy_touch" and fact.detail.get("real_origin")), None)
     origin_line = (
@@ -164,8 +182,15 @@ def _evidence_package(package: EvidencePackage) -> str:
         </ul>
         <p class="muted">Facts are only what the actor did on our own surface; the analyst note above is
         MIRAGE's interpretation, kept in a separate layer. {html.escape(package.inference.disclaimer)}</p>
-        <p class="muted">Export the full signed package: <code>python -m mirage evidence &lt;log&gt;</code></p>
+        {_evidence_export(package, live)}
       </div>"""
+
+
+def _evidence_export(package: EvidencePackage, live: bool) -> str:
+    if live:
+        href = f"/evidence/{html.escape(quote(package.inference.actor, safe=''))}.json"
+        return f'<a class="dl" href="{href}" download>Download signed package (.json)</a>'
+    return '<p class="muted">Export the full signed package: <code>python -m mirage evidence &lt;log&gt;</code></p>'
 
 
 def _analyst(assessment: Assessment | None, taken: str | None) -> str:
@@ -382,6 +407,14 @@ _PAGE = """<!doctype html>
   table.intel tr.gold td {{ background:color-mix(in oklch, var(--decoy) 12%, var(--background)); }}
   table.intel tr.gold td:first-child {{ font-weight:600; color:var(--decoy); }}
   .mono {{ font-family:ui-monospace,Menlo,monospace; }}
+  pre.decoy-body {{ margin:6px 0 0; padding:10px 12px; border-radius:var(--radius);
+    background:var(--muted); border:1px solid var(--border); border-left:3px solid var(--decoy);
+    font-family:ui-monospace,Menlo,monospace; font-size:12px; line-height:1.5; color:var(--foreground);
+    max-height:260px; overflow:auto; white-space:pre-wrap; word-break:break-word; }}
+  a.dl {{ display:inline-block; margin-top:8px; padding:5px 12px; border-radius:var(--radius);
+    border:1px solid var(--border); background:var(--background); color:var(--foreground);
+    font-size:12px; font-weight:600; text-decoration:none; }}
+  a.dl:hover {{ background:var(--accent); }}
   .ua {{ max-width:260px; overflow:hidden; text-overflow:ellipsis; }}
 
   .analyst {{ background:var(--background); border:1px solid var(--border); border-radius:8px;

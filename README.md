@@ -1,4 +1,4 @@
-# MIRAGE *(working name — placeholder)*
+# MIRAGE
 
 **An open-source, self-hosted autonomous blue-team defender.**
 

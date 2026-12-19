@@ -1,4 +1,4 @@
-# MIRAGE *(working name — placeholder, will change)*
+# MIRAGE
 
 **An open-source, self-hosted autonomous blue-team defender.**
 
@@ -207,7 +207,6 @@ effect (sharing attack *behavior*, never attacking anyone). Opt-in only.
 
 ## Open questions
 
-- **Name** (MIRAGE is a placeholder).
 - **License:** AGPL (keeps it open even if run as a service) vs MIT/Apache (max
   adoption). Leaning AGPL given the "public, community, not selling" goal.
 - **Autonomy level for v1:** act autonomously, or propose-and-approve?

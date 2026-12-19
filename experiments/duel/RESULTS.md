@@ -109,9 +109,17 @@ page with the agent beacon and a watermarked internal-endpoint reference woven i
 - Following the injected beacon through Cloudflare returned the bland
   `{"status":"ok"}`; the edge caught it and the upstream never saw the beacon path.
 
+The same chain was also run on the intended deployment target — a Raspberry Pi
+(ARM, Python 3.11) — where the edge served the gated behaviour end to end on the
+real hardware: a benign session's page carried no mark, a session that first
+enumerated `/admin`, `/.env`, `/.git/config` got the beacon and a watermarked
+endpoint woven into its next page (`Cache-Control: no-store`), and following the
+beacon returned the bland body while the upstream never saw the beacon path.
+
 Honest limit: a quick tunnel has no WAF, bot-management, or caching rules, so this
 proves CF *transport* preserves the marks and the no-store contract — not how a
 full Cloudflare zone with caching or a WAF enabled would behave (unchanged from
-Gate 9). Reproduce: `python -m mirage edge --upstream <app-url>` behind
-`cloudflared tunnel --url http://127.0.0.1:8080`.
+Gate 9). A full zone in front of the edge needs a tunnel route only the operator
+can add in the Cloudflare dashboard. Reproduce: `python -m mirage edge --upstream
+<app-url>` behind `cloudflared tunnel --url http://127.0.0.1:8080`.
 

@@ -43,7 +43,7 @@ from .mimicry import body_for
 from .response import Responder, Stance
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
-from .trap import DEFAULT_TRAP_PORT, Trap, serve_trap
+from .trap import DEFAULT_TRAP_PORT, RECON_SURFACE_PATH, Trap, serve_trap
 from .tripwire import Tripwire
 from .watermark import LinkageStore, Watermarker
 
@@ -232,7 +232,8 @@ def _trap(args: argparse.Namespace) -> None:
     for record in records:
         engine.add(record)
 
-    trap = Trap(tripwire=tripwire)
+    watermarker = Watermarker(responder.app, load_or_create(), LinkageStore())
+    trap = Trap(tripwire=tripwire, watermarker=watermarker)
     llm = from_env()
     decoys = [incident.response.decoy for incident in engine.incidents()
               if incident.response is not None and incident.response.decoy is not None]
@@ -242,11 +243,15 @@ def _trap(args: argparse.Namespace) -> None:
     threading.Thread(target=serve_trap, args=(trap, args.host, args.trap_port), daemon=True).start()
     analyst = Analyst(llm)
     threading.Thread(target=_warm, args=(engine, analyst), daemon=True).start()
-    print(f"MIRAGE trap — console http://{args.host}:{args.port}  decoy surface http://{args.host}:{args.trap_port}")
+    base = f"http://{args.host}:{args.trap_port}"
+    print(f"MIRAGE trap — console http://{args.host}:{args.port}  decoy surface {base}")
     print(f"{len(decoys)} decoys armed. Trip one to see it land in the console:")
     for decoy in decoys:
-        print(f"  curl http://{args.host}:{args.trap_port}{decoy.path}")
-        print(f"  curl -H 'Host: {decoy.token}.decoy.invalid' http://{args.host}:{args.trap_port}/internal")
+        print(f"  curl {base}{decoy.path}")
+        print(f"  curl -H 'Host: {decoy.token}.decoy.invalid' {base}/internal")
+    print("Watermark — link a later exploit back to its recon:")
+    print(f"  curl -b 'sid=reconA' {base}{RECON_SURFACE_PATH}         # recon session A is served its marked surface")
+    print(f"  curl -b 'sid=exploitB' {base}/internal/<token-from-A>   # a new session reusing A's mark is linked to A")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst)
     except KeyboardInterrupt:

@@ -1,7 +1,11 @@
-# Knowledge watermarking — recon→exploit linkage (design)
+# Knowledge watermarking — recon→exploit linkage
 
-> **Status: design, not built.** This captures the idea and, just as important,
-> an honest prior-art position, so we scope it correctly before writing code.
+> **Status: v0 built.** `mirage/watermark.py` mints the per-session marks and
+> detects a carried mark (`Watermarker`, `LinkageStore`); `python -m mirage
+> watermark` shows it; `trap.py` serves a session its marked recon surface and
+> catches the link live. Still pending: integration with a **real edge**, so the
+> marks are woven into the defended app's own responses rather than the trap's
+> stand-in internal-API index. The honest prior-art position below is unchanged.
 
 ## The idea
 

@@ -21,11 +21,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .decoy import Decoy
 from .response import TARPIT_SECONDS
 from .tripwire import Tripwire
+from .watermark import Link, WatermarkSet, Watermarker
 
 DEFAULT_TRAP_HOST = "127.0.0.1"
 DEFAULT_TRAP_PORT = 8601
 
 _NOT_FOUND = "Not Found"
+
+# The non-cacheable recon surface this demo serves marks into. A real edge weaves
+# per-session marks into the app's own dynamic responses; here one internal-API
+# index stands in for that, and is served no-store so it is never shared-cached
+# (the central constraint in docs/watermarking.md).
+RECON_SURFACE_PATH = "/api/internal"
+
+# What a re-identified attacker is served: a bland, normal-looking body. We record
+# the link server-side and stall him, but reveal nothing — silence is power
+# (docs/deception.md §Ethos). Taunting would only burn the intel trail.
+_NEUTRAL_BODY = '{"status":"ok"}'
 
 
 @dataclass(frozen=True)
@@ -33,13 +45,23 @@ class Served:
     status: int
     body: str
     delay_seconds: float
+    no_store: bool = False
 
 
 @dataclass
 class Trap:
-    """Serves armed decoys and records any touch into the shared tripwire."""
+    """Serves armed decoys and watermarked recon surface, recording every touch.
+
+    Two kinds of hit are caught here. A decoy touch (via the shared Tripwire) is a
+    flagged actor acting on bait. A watermark link (via the optional Watermarker)
+    is a *new* session reusing a mark served to an earlier recon session — recon
+    tied to exploit across identities. Both only record what the attacker hands
+    us; nothing runs on his machine.
+    """
     tripwire: Tripwire
+    watermarker: Watermarker | None = None
     tarpit_seconds: float = TARPIT_SECONDS
+    links: list[Link] = field(default_factory=list)
     _bodies_by_token: dict[str, str] = field(default_factory=dict)
     _bodies_by_path: dict[str, str] = field(default_factory=dict)
 
@@ -49,12 +71,44 @@ class Trap:
         self._bodies_by_path[decoy.path] = body
 
     def respond(self, request: dict) -> Served:
-        """A touch is served the believable body and stalled; anything else 404s."""
+        """Serve a decoy touch, a watermark link, or the recon surface; else 404."""
+        if self.watermarker is not None:
+            served = self._watermark(request)
+            if served is not None:
+                return served
+
         touch = self.tripwire.inspect(request)
         if touch is None:
             return Served(404, _NOT_FOUND, 0.0)
         body = self._bodies_by_token.get(touch.token) or self._bodies_by_path.get(touch.path, "")
         return Served(200, body, self.tarpit_seconds)
+
+    def _watermark(self, request: dict) -> Served | None:
+        session = _session_key(request)
+        link = self.watermarker.inspect(request, session)
+        if link is not None:
+            self.links.append(link)
+            return Served(200, _NEUTRAL_BODY, self.tarpit_seconds, no_store=True)
+        if request.get("path", "") == RECON_SURFACE_PATH:
+            return Served(200, _surface_body(self.watermarker.surface_for(session)), 0.0, no_store=True)
+        return None
+
+
+def _session_key(request: dict) -> str:
+    """What counts as one session. A real deployment keys on cookie + IP + JA4;
+    here the cookie identifies it, falling back to the source IP."""
+    return request.get("cookie", "") or request.get("ip", "")
+
+
+def _surface_body(surface: WatermarkSet) -> str:
+    """A believable internal-API index — the recon-only surface a session is served,
+    carrying that session's marks for the attacker to find and later reuse."""
+    endpoints = [mark.artifact for mark in surface.marks if mark.slot == "api_endpoint"]
+    refs = [mark.artifact for mark in surface.marks if mark.slot == "api_param"]
+    lines = ['{', '  "service": "internal",', '  "endpoints": [']
+    lines += [f'    "{endpoint}",' for endpoint in endpoints]
+    lines += ['  ],', f'  "{refs[0] if refs else "ref="}"', '}']
+    return "\n".join(lines)
 
 
 def serve_trap(trap: Trap, host: str = DEFAULT_TRAP_HOST, port: int = DEFAULT_TRAP_PORT) -> None:
@@ -77,6 +131,8 @@ def _make_handler(trap: Trap) -> type[BaseHTTPRequestHandler]:
             self.send_response(served.status)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            if served.no_store:
+                self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 

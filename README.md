@@ -1,5 +1,12 @@
 # MIRAGE
 
+[![License: AGPL-3.0](https://img.shields.io/github/license/jakubchoc/mirage?color=2f6f4f)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.11%2B-2f6f4f?logo=python&logoColor=white)](#run-it)
+[![Dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-2f6f4f)](#run-it)
+[![Tests](https://img.shields.io/badge/tests-167%20passing-2f6f4f)](tests)
+
+[Try it](#try-it-in-30-seconds) · [Screenshots](#screenshots) · [Run it](#run-it) · [Deploy](DEPLOY.md) · [Concept](CONCEPT.md) · [Contributing](CONTRIBUTING.md) · [License](#license)
+
 **An open-source, self-hosted autonomous blue-team defender.**
 
 MIRAGE doesn't chase the attacker's identity. Attackers hide behind
@@ -114,6 +121,19 @@ python -m mirage evidence experiments/duel/capture_artex.jsonl          # a sign
 `scan` flags three of ARTEX's recon sessions; `agentbait` replays the beacon it
 actually followed in the duel. Configure an LLM (below) and the brain's
 assessment and decoy content turn from deterministic to written.
+
+## Screenshots
+The operator console (`watch` / `scan`) — every actor judged by behaviour, the
+graded response taken, campaigns linked. It binds `127.0.0.1` only; it is your
+own view, never a public surface.
+
+![The MIRAGE console — detections table](docs/images/console.png)
+
+Expand an actor and the whole chain is laid out for a human: the analyst's read,
+a plain-language *how MIRAGE reached this*, the graded response taken, a preview
+of the decoy served, and the signed evidence — fact and opinion kept visibly apart.
+
+![An expanded incident card](docs/images/incident-card.png)
 
 ## Run it
 Python 3, standard library only — no install, no dependencies. From the repo root:

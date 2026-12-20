@@ -141,6 +141,9 @@ python -m mirage remember <logfile>
 # decide the graded response per actor — warn, slow, or route to a decoy
 python -m mirage respond <logfile>
 
+# render a portable incident report (Markdown) per flagged actor, for handoff
+python -m mirage report <logfile> report.md
+
 # serve the decoy surface next to the console and catch real bites (delivery)
 python -m mirage trap <logfile>
 
@@ -227,6 +230,37 @@ defender. The alert carries only what the actor did on our own surface.
 export MIRAGE_NOTIFY_WEBHOOK=https://hooks.slack.com/services/…   # comma-separate several
 ```
 
+### Decide who acts — the gear selector
+Two knobs set how much MIRAGE does on its own. `MIRAGE_AUTONOMY` chooses **who
+decides** the response: `advise` (default) lets the deterministic rule decide and
+the analyst only annotate; `autonomous` lets the analyst's call *drive* the
+response. `MIRAGE_APPROVAL` chooses **whether you sign off**: `auto` (default)
+acts on its own; `supervised` holds every consequential action (slow / decoy) at
+WARN — the attacker sees no change — until you click Approve in the console
+(localhost only, there is no network approval).
+
+```bash
+export MIRAGE_AUTONOMY=autonomous   # advise (default) | autonomous
+export MIRAGE_APPROVAL=supervised   # auto (default)    | supervised
+```
+
+They combine into a ladder: `advise`+`auto` (rule drives, brain advises) →
+`autonomous`+`supervised` (brain drives, you approve each move) → `autonomous`+
+`auto` (hands-off). Whatever the gear, the **deterministic safety floor never
+moves**: the brain can de-escalate freely but can never escalate past a
+confidently-hostile verdict, so a marginal signal is never tarpitted or routed to
+a decoy on the model's say-so alone.
+
+### A report you can hand to a human
+`mirage report <log> report.md` writes a portable incident report per flagged
+actor — the deliverable for a colleague, a CERT, or law enforcement. Each one
+cites the standard identifiers for what was seen (MITRE **ATT&CK** technique,
+**CWE** weakness), the behaviour that flagged it, the signed evidence chain, and a
+**Proof strength** section that states honestly how far the proof reached and
+what is only inferred — above all that an IP is a lead a court can subpoena, never
+a person. Fact and the analyst's opinion are kept visibly apart. See a sample:
+[`docs/sample-report.md`](docs/sample-report.md).
+
 ### Choosing a model for the brain
 The same `MIRAGE_LLM_*` backend drives the **pillar-3 analyst brain**, and the
 choice matters more than it looks. We benchmarked the brain across a local Qwen
@@ -257,11 +291,15 @@ shape [`experiments/layer0/target.py`](experiments/layer0/target.py) writes.
 ```
 CONCEPT.md              the full concept (problem, pillars, architecture, roadmap)
 CLAUDE.md               working conventions for this repo
+CONTRIBUTING.md         how to run, test, and contribute (stdlib-only, the hard lines)
+DEPLOY.md               one-command Docker deploy + settings
+Dockerfile / docker-compose.yml / .env.example   self-host: edge + console
 docs/
   deception.md          pillar-2 canary/deception design
   agent-lure.md         design: instruction injection that only an AI attacker bites (unguessable from this public repo)
   watermarking.md       recon->exploit linkage design + honest prior art
   prior-art.md          where MIRAGE sits vs Thinkst, F5 Shape, deception grids, LLM-agent honeypots
+  sample-report.md      an example incident report (what `mirage report` produces)
 mirage/                 the detection spine (pillar 1, runnable)
   ingest.py             read a request stream (file, stdin, or live tail), pluggable line parser
   connectors.py         universal intake: auto-detect nginx/clf/caddy/traefik/json, field-map escape hatch, group by IP
@@ -277,17 +315,26 @@ mirage/                 the detection spine (pillar 1, runnable)
   memory.py             remember actors across time — recognize the one who returns (SQLite)
   watermark.py          per-session recon watermark — link a later exploit back to its recon
   agentbait.py          an invisible beacon an AI agent follows — detect automated attackers
+  agentlure.py          an endless unlock chase only an AI attacker walks (time sink + signal)
   edge.py               reverse-proxy shim — weave marks into a real app, catch reuse at the edge
+  response.py           turn a verdict into a graded directive (warn/slow/decoy) + the autonomy gear
+  approval.py           supervised mode — hold a consequential action for operator approval
+  incident.py           bind one actor's detection + response + decoy touches
+  brain.py              pillar-3 analyst — a grounded, advisory (or driving) assessment
+  verifier.py           false-positive gate — a second, skeptical pass argues the benign case
+  campaign.py           correlate flagged actors into campaigns by behavior
+  knowledge.py          cite standard identifiers (MITRE ATT&CK, CWE) for what was seen
   evidence.py           tamper-evident forensic package — signed facts kept apart from inference
+  report.py             portable incident report (Markdown) for handoff to a human
   engine.py             rolling-window live loop tying it together
   notify.py             alert the operator (terminal + webhook) when the responder acts
   dashboard.py          render detections as a console
-  server.py             serve the live console on localhost
+  server.py             serve the live console on localhost (+ approve/decline)
 benchmarks/             compare LLM backends for the pillar-3 brain
   run_brain.py          assess a fixed incident set with any backend (or the heuristic)
   compare.py            aggregate the runs into RESULTS.md — the model-choice guide
   RESULTS.md            brain model comparison (Qwen / Haiku / Opus / Fable)
-tests/                  unit tests (stdlib unittest): recognition, payload marker, watermark
+tests/                  unit tests (stdlib unittest, 167): detection, deception, brain, verifier, approval, autonomy, knowledge, report, evidence
 experiments/
   layer0/               fingerprint de-risk experiments (Gates 0-9)
     target.py           logging HTTP target under test

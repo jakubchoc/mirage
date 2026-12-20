@@ -1,5 +1,6 @@
 # MIRAGE
 
+[![Release](https://img.shields.io/github/v/tag/jakubchoc/mirage?label=release&color=2f6f4f&sort=semver)](https://github.com/jakubchoc/mirage/tags)
 [![License: AGPL-3.0](https://img.shields.io/github/license/jakubchoc/mirage?color=2f6f4f)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-2f6f4f?logo=python&logoColor=white)](#run-it)
 [![Dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-2f6f4f)](#run-it)

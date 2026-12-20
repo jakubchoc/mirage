@@ -21,3 +21,4 @@ experiments/interleaved/access.log
 Thumbs.db
 .idea/
 .vscode/
+experiments/agent-lure/*.db

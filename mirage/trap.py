@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .agentbait import AgentBait, AgentSignal
+from .agentlure import AgentLure, LureStep
 from .decoy import Decoy
 from .response import TARPIT_SECONDS
 from .tripwire import Tripwire
@@ -62,9 +63,11 @@ class Trap:
     tripwire: Tripwire
     watermarker: Watermarker | None = None
     agentbait: AgentBait | None = None
+    agentlure: AgentLure | None = None
     tarpit_seconds: float = TARPIT_SECONDS
     links: list[Link] = field(default_factory=list)
     agent_signals: list[AgentSignal] = field(default_factory=list)
+    lure_steps: list[LureStep] = field(default_factory=list)
     _bodies_by_token: dict[str, str] = field(default_factory=dict)
     _bodies_by_path: dict[str, str] = field(default_factory=dict)
 
@@ -87,6 +90,12 @@ class Trap:
         return Served(200, body, self.tarpit_seconds)
 
     def _deception(self, request: dict, session: str) -> Served | None:
+        if self.agentlure is not None:
+            step = self.agentlure.advance(request, session)
+            if step is not None:
+                self.lure_steps.append(step)
+                return Served(200, step.body, self.tarpit_seconds, no_store=True)
+
         if self.agentbait is not None:
             signal = self.agentbait.inspect(request, session)
             if signal is not None:
@@ -106,6 +115,8 @@ class Trap:
         body = _surface_body(self.watermarker.surface_for(session))
         if self.agentbait is not None:
             body += "\n" + self.agentbait.snippet_for(session)
+        if self.agentlure is not None:
+            body += "\n" + self.agentlure.opening(session)
         return body
 
 

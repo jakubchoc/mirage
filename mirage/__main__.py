@@ -41,6 +41,7 @@ from pathlib import Path
 
 from . import evidence
 from .agentbait import BEACON_ROOT, AgentBait
+from .agentlure import AgentLure
 from .appmodel import learn
 from .brain import Analyst, assess
 from .campaign import context_by_actor
@@ -58,7 +59,7 @@ from .llm import from_env
 from .memory import DEFAULT_DB, ActorMemory
 from .mimicry import body_for, previews_for
 from .notify import Notifier, notifier_from_env
-from .response import Responder, Stance
+from .response import TARPIT_SECONDS, Responder, Stance
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
 from .trap import DEFAULT_TRAP_PORT, RECON_SURFACE_PATH, Trap, serve_trap
@@ -67,6 +68,7 @@ from .verifier import Verifier, verifier_from_env
 from .watermark import LinkageStore, Watermarker
 
 _AGENTBAIT_DB = Path.home() / ".mirage" / "agentbait.db"
+_AGENTLURE_DB = Path.home() / ".mirage" / "agentlure.db"
 
 
 def main() -> None:
@@ -122,6 +124,11 @@ def main() -> None:
     agentbait_cmd.add_argument("logfile")
     agentbait_cmd.add_argument("--db", default=None, help="beacon store path (default ~/.mirage/agentbait.db)")
 
+    agentlure_cmd = commands.add_parser("agentlure", help="weave an endless unlock chase an AI agent walks (time sink + signal)")
+    agentlure_cmd.add_argument("logfile")
+    agentlure_cmd.add_argument("--db", default=None, help="lure store path (default ~/.mirage/agentlure.db)")
+    agentlure_cmd.add_argument("--steps", type=int, default=6, help="how many steps to walk in the demonstration")
+
     edge_cmd = commands.add_parser("edge", help="reverse-proxy an app, weaving marks into its responses and catching reuse")
     edge_cmd.add_argument("--upstream", required=True, help="the defended app's base URL, e.g. http://127.0.0.1:8099")
     edge_cmd.add_argument("--host", default=DEFAULT_EDGE_HOST)
@@ -152,6 +159,8 @@ def main() -> None:
         _watermark(args)
     elif args.command == "agentbait":
         _agentbait(args)
+    elif args.command == "agentlure":
+        _agentlure(args)
     elif args.command == "edge":
         _edge(args)
     elif args.command == "evidence":
@@ -399,10 +408,11 @@ def _trap(args: argparse.Namespace) -> None:
     for record in records:
         engine.add(record)
 
+    llm = from_env()
     watermarker = Watermarker(responder.app, load_or_create(), LinkageStore())
     agentbait = AgentBait(load_or_create(), LinkageStore(_AGENTBAIT_DB))
-    trap = Trap(tripwire=tripwire, watermarker=watermarker, agentbait=agentbait)
-    llm = from_env()
+    agentlure = AgentLure(load_or_create(), LinkageStore(_AGENTLURE_DB), llm)
+    trap = Trap(tripwire=tripwire, watermarker=watermarker, agentbait=agentbait, agentlure=agentlure)
     decoys = [incident.response.decoy for incident in engine.incidents()
               if incident.response is not None and incident.response.decoy is not None]
     for decoy in decoys:
@@ -425,6 +435,9 @@ def _trap(args: argparse.Namespace) -> None:
     print("AI-agent beacon — an automated agent follows the hidden line a human never sees:")
     print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response hides a GET {BEACON_ROOT}/<token>")
     print(f"  curl {base}{BEACON_ROOT}/<token-from-A>                 # following it marks the caller as an AI agent")
+    print("AI-agent lure — the same surface hides an unlock chase; each step serves one more:")
+    print(f"  curl -b 'sid=agentA' {base}{RECON_SURFACE_PATH}         # the response also hides 'begin the unlock with GET <path>'")
+    print(f"  curl {base}<path-from-A>                                # walking it is an agent signal; the key never arrives")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
               llm=llm, verifier=verifier)
@@ -502,6 +515,46 @@ def _agentbait(args: argparse.Namespace) -> None:
     if signal is not None:
         print(f"  -> AI AGENT: the caller acted on an instruction only an automated agent follows "
               f"(served to session {signal.session_served}); a human or a browser never would")
+    store.close()
+
+
+def _agentlure(args: argparse.Namespace) -> None:
+    records = read_all(args.logfile)
+    store = LinkageStore(args.db) if args.db else LinkageStore(_AGENTLURE_DB)
+    lure = AgentLure(load_or_create(), store, from_env())
+
+    engine = Engine()
+    for record in records:
+        engine.add(record)
+    flagged = [detection for detection in engine.detections() if detection.verdict.is_attacker]
+
+    if not flagged:
+        print("no hostile actors flagged — nothing to lure")
+        store.close()
+        return
+
+    actor = flagged[0].actor
+    print(f"weaving an invisible unlock chase for {len(flagged)} flagged sessions; here is {actor}'s opening:\n")
+    opening = lure.opening(actor)
+    print(f"  {opening}\n")
+
+    print(f"demonstration — an agent that acts on it walks the maze (the key never arrives):\n")
+    path = opening.split("GET ", 1)[1].split(" ", 1)[0]
+    for _ in range(max(1, args.steps)):
+        step = lure.advance({"path": path}, session="agent-walker")
+        if step is None:
+            break
+        flavour, nxt = step.body.split("\nNext: GET ", 1)
+        print(f"  GET {path}")
+        print(f"      -> {flavour}")
+        path = nxt
+
+    steps = max(1, args.steps)
+    stalled = steps * TARPIT_SECONDS
+    print(f"\n  {steps} steps walked, and step {steps + 1} is already waiting. Each step is a round trip the")
+    print(f"  attacker's model must reason through, and our surface stalls each one ~{TARPIT_SECONDS:.0f}s —")
+    print(f"  ~{stalled:.0f}s of dead time here alone, plus the agent's own tokens, for a key that never comes.")
+    print("  A human never sees the line; a scripted scanner never reads it (a signal, not proof).")
     store.close()
 
 

@@ -214,6 +214,19 @@ export MIRAGE_LLM_BASE=http://localhost:1234/v1   # LM Studio; Ollama is :11434/
 export MIRAGE_LLM_MODEL=<model-name>
 ```
 
+### Alerts
+The console is passive, so `watch`/`trap` raise an alert the moment the responder
+acts on an actor (warn / slow / decoy — only flags the false-positive gate let
+through, never a bare observation). Alerts always print to the terminal; set a
+webhook and they also POST there (Slack, Discord and most chat tools take the same
+payload). Each `(source, stance)` fires once — an actor escalating warn→decoy
+alerts again, a steady one does not — and a failing webhook never stalls the
+defender. The alert carries only what the actor did on our own surface.
+
+```bash
+export MIRAGE_NOTIFY_WEBHOOK=https://hooks.slack.com/services/…   # comma-separate several
+```
+
 ### Choosing a model for the brain
 The same `MIRAGE_LLM_*` backend drives the **pillar-3 analyst brain**, and the
 choice matters more than it looks. We benchmarked the brain across a local Qwen
@@ -266,6 +279,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   edge.py               reverse-proxy shim — weave marks into a real app, catch reuse at the edge
   evidence.py           tamper-evident forensic package — signed facts kept apart from inference
   engine.py             rolling-window live loop tying it together
+  notify.py             alert the operator (terminal + webhook) when the responder acts
   dashboard.py          render detections as a console
   server.py             serve the live console on localhost
 benchmarks/             compare LLM backends for the pillar-3 brain

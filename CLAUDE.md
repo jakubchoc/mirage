@@ -32,7 +32,11 @@ deterministic otherwise. `tripwire.py` catches a touch on a decoy as a
 zero-false-positive, attribution-tiered signal. `response.py` turns a verdict
 into a graded directive — warn the operator, slow the attacker, route him to a
 decoy — every rung an act of our own server, never anything on the attacker's
-machine. `trap.py` serves the decoy surface and catches a real bite. The
+machine. `trap.py` serves the decoy surface and catches a real bite. `notify.py` alerts
+the operator the moment the responder acts (stance ≥ warn) — always to the
+terminal, and to a webhook when `MIRAGE_NOTIFY_WEBHOOK` is set (Slack/Discord/
+custom) — out-of-band on the warm thread, deduped per source+stance, a failing
+webhook never raised. The
 autonomous brain (pillar 3) has begun: `brain.py` is the defensive analyst —
 given an assembled incident it writes a grounded, advisory assessment (what the
 actor is doing, its intent, a recommended move), LLM-written when configured and

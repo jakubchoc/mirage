@@ -57,6 +57,7 @@ from .ingest import read_all
 from .llm import from_env
 from .memory import DEFAULT_DB, ActorMemory
 from .mimicry import body_for, previews_for
+from .notify import Notifier, notifier_from_env
 from .response import Responder, Stance
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
@@ -196,8 +197,10 @@ def _watch(args: argparse.Namespace) -> None:
     llm = from_env()
     analyst = Analyst(llm)
     verifier = Verifier(verifier_from_env())
-    threading.Thread(target=_warm, args=(engine, analyst, verifier), daemon=True).start()
+    notifier = notifier_from_env()
+    threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
     print(f"MIRAGE watching {args.logfile} — console at http://{args.host}:{args.port}")
+    print(f"notifications → {notifier.targets}")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
               llm=llm, verifier=verifier)
@@ -408,7 +411,8 @@ def _trap(args: argparse.Namespace) -> None:
     threading.Thread(target=serve_trap, args=(trap, args.host, args.trap_port), daemon=True).start()
     analyst = Analyst(llm)
     verifier = Verifier(verifier_from_env())
-    threading.Thread(target=_warm, args=(engine, analyst, verifier), daemon=True).start()
+    notifier = notifier_from_env()
+    threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
     base = f"http://{args.host}:{args.trap_port}"
     print(f"MIRAGE trap — console http://{args.host}:{args.port}  decoy surface {base}")
     print(f"{len(decoys)} decoys armed. Trip one to see it land in the console:")
@@ -565,11 +569,15 @@ def _request_logger(path: str):
     return log
 
 
-def _warm(engine: Engine, analyst: Analyst, verifier: Verifier, interval: float = 5.0) -> None:
-    """Keep the analyst and verifier caches warm out-of-band, so the console never
-    waits on a model — the second opinion is ready by the time a row is opened."""
+def _warm(engine: Engine, analyst: Analyst, verifier: Verifier,
+          notifier: Notifier | None = None, interval: float = 5.0) -> None:
+    """Out-of-band housekeeping, so nothing waits in the request path: keep the
+    analyst and verifier caches warm (the second opinion is ready by the time a
+    row is opened), and raise an alert the moment the responder acts on an actor."""
     while True:
         incidents = engine.incidents()
+        if notifier is not None:
+            notifier.announce(incidents)
         contexts = context_by_actor(incidents)
         for incident in incidents:
             if incident.detection.verdict.is_attacker:

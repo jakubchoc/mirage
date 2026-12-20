@@ -12,16 +12,19 @@ rotates its User-Agent or hides behind a VPN/Tor — exactly what ARTEX did.
 
 This is a deterministic v0. It is deliberately strong on enumeration/recon (the
 mode ARTEX mostly used) and matches injection payloads by class — SQLi, XSS,
-path-traversal and (conservatively) command-injection — after decoding the path
-twice to defeat encoding. A subtle, low-volume attack of a single unusual shape
-can still slip the behavioural score; see RESULTS.md for the honest edge.
+path-traversal, (conservatively) command-injection, plus Log4Shell/JNDI, SSTI
+and NoSQL — after normalising the path (decoded twice to defeat double-encoding,
+with a query-string '+' read as the space it stands for) so the browser-default
+evasion 1'+OR+1=1 and double-encoded payloads gain nothing. A subtle, low-volume
+attack of a single unusual shape can still slip the behavioural score; see
+RESULTS.md for the honest edge.
 """
 from __future__ import annotations
 
 import re
 import statistics
 from dataclasses import dataclass
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_plus
 
 from .fingerprint import SENSITIVE_PATH, Request
 
@@ -75,13 +78,56 @@ _CMDI = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+# Log4Shell and its obfuscations: the literal ${jndi:...} lookup, and the nested
+# ${lower:j}... lookups used to smuggle it past a naive ${jndi filter. Distinctive
+# enough that a query string essentially never carries one by accident.
+_LOG4SHELL = re.compile(
+    r"""
+      \$\{ \s* jndi \s* :                                              # ${jndi:ldap://...}
+    | \$\{ \s* (lower|upper|env|sys|java|date|main|ctx|base64) \s* :   # ${lower:j}... nested-lookup obfuscation
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# Server-side template injection: the classic arithmetic probe ({{7*7}}, ${7*7},
+# #{7*7}, <%= 7*7 %>) an attacker fires to see the engine evaluate it, and the
+# Jinja/Twig object-access probes. The arithmetic needs two numbers around an
+# operator, so an ordinary {{ placeholder }} does not fire.
+_SSTI = re.compile(
+    r"""
+      \{\{ \s* \d+ \s* [-+*/%] \s* \d+                                 # {{7*7}} arithmetic probe
+    | \$\{ \s* \d+ \s* [-+*/%] \s* \d+                                 # ${7*7}
+    | \#\{ \s* \d+ \s* [-+*/%] \s* \d+                                 # #{7*7} (Ruby / Freemarker)
+    | <% .*? = .*? %>                                                  # <%= 7*7 %> (ERB / JSP)
+    | \{\{ .*? (config|self|request|cycler|joiner|lipsum|__class__|__globals__)  # Jinja/Twig object probe
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# NoSQL (Mongo-style) injection: operator smuggling via parameter pollution
+# (user[$ne]=), as a quoted JSON operator ("$ne":), or the $where sink.
+_NOSQL = re.compile(
+    r"""
+      \[ \s* \$ (ne|gt|lt|gte|lte|eq|regex|where|exists|in|nin|or|and) \s* \]  # user[$ne]= parameter pollution
+    | ["'] \$ (ne|gt|lt|gte|lte|regex|where|exists|in|nin|or|and) ["']         # {"$ne": ...} JSON operator
+    | \$where \b                                                              # $where:'...'
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 _PAYLOAD_CLASSES = (("SQLi", _SQLI), ("XSS", _XSS),
-                    ("path-traversal", _TRAVERSAL), ("command-injection", _CMDI))
+                    ("path-traversal", _TRAVERSAL), ("command-injection", _CMDI),
+                    ("log4shell", _LOG4SHELL), ("SSTI", _SSTI), ("NoSQL", _NOSQL))
 
 
 def _decode(path: str) -> str:
-    """Decode twice, to defeat double-encoding (%2527 -> %27 -> ')."""
-    return unquote(unquote(path))
+    """Normalise a path for payload matching. Decode twice to defeat double-
+    encoding (%2527 -> %27 -> '), and read a query-string '+' as the space it
+    encodes, so the browser-default evasion 1'+OR+1=1 reads as 1' OR 1=1. A
+    literal plus arrives percent-encoded (%2B) and survives; a '+' in the path
+    itself (c++-tips) is left alone."""
+    head, separator, query = path.partition("?")
+    head = unquote(unquote(head))
+    if not separator:
+        return head
+    return f"{head}?{unquote_plus(unquote_plus(query))}"
 
 
 def _payload_classes(path: str) -> set[str]:

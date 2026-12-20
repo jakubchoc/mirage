@@ -80,7 +80,7 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
            evidence: dict[str, EvidencePackage] | None = None,
            decoy_previews: dict[str, tuple[str, str]] | None = None,
            verifications: dict[str, Verification] | None = None,
-           live: bool = False) -> str:
+           live: bool = False, approvals: list | None = None) -> str:
     assessments = assessments or {}
     evidence = evidence or {}
     decoy_previews = decoy_previews or {}
@@ -98,7 +98,26 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
     ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
     return _PAGE.format(refresh=refresh, nav=_nav(), flagged=flagged, total=len(incidents),
-                        campaigns=_campaign_pill(campaigns), rows=rows)
+                        campaigns=_campaign_pill(campaigns), rows=rows,
+                        approvals=_approvals_banner(approvals or []))
+
+
+def _approvals_banner(pending: list) -> str:
+    """In supervised mode, the operator's go/no-go on each held consequential
+    action. Posts to the localhost console only — there is no network approval."""
+    if not pending:
+        return ""
+    cards = "".join(
+        f'<form method="post" class="appr">'
+        f'<span class="appr-txt"><b>{html.escape(request.actor)}</b> — proposes '
+        f'<b>{request.proposed.name}</b>: {html.escape(request.rationale)}</span>'
+        f'<button class="ok" formaction="/approve/{quote(request.actor)}">Approve</button>'
+        f'<button class="no" formaction="/decline/{quote(request.actor)}">Decline</button>'
+        f'</form>'
+        for request in pending
+    )
+    return (f'<div class="approvals"><div class="appr-head">Awaiting your approval '
+            f'({len(pending)})</div>{cards}</div>')
 
 
 def _campaign_pill(campaigns: list) -> str:
@@ -522,6 +541,24 @@ _PAGE = """<!doctype html>
   p.assess.rec {{ color:var(--foreground); }}
   .analyst.pending p {{ margin:0; }}
   td.empty {{ padding:24px 14px; color:var(--muted-foreground); text-align:center; }}
+
+  .approvals {{ background:color-mix(in oklch, var(--warn) 10%, var(--background));
+                border:1px solid color-mix(in oklch, var(--warn) 45%, var(--border));
+                border-radius:var(--radius); padding:12px 14px; margin:0 0 14px; }}
+  .approvals .appr-head {{ font-size:12px; font-weight:700; text-transform:uppercase;
+                           letter-spacing:0.03em; color:var(--warn); margin-bottom:8px; }}
+  .approvals .appr {{ display:flex; align-items:center; gap:10px; padding:6px 0;
+                      border-top:1px solid color-mix(in oklch, var(--warn) 20%, transparent); }}
+  .approvals .appr:first-of-type {{ border-top:none; }}
+  .approvals .appr-txt {{ font-size:13px; flex:1; }}
+  .approvals button {{ padding:5px 12px; border-radius:var(--radius); font-size:12px;
+                       font-weight:600; border:1px solid var(--border);
+                       background:var(--background); cursor:pointer; }}
+  .approvals button.ok {{ color:var(--primary);
+                          border-color:color-mix(in oklch, var(--primary) 45%, var(--border)); }}
+  .approvals button.no {{ color:var(--warn);
+                          border-color:color-mix(in oklch, var(--warn) 45%, var(--border)); }}
+  .approvals button:hover {{ background:var(--accent); }}
 </style></head>
 <body>
   <aside>
@@ -536,6 +573,7 @@ _PAGE = """<!doctype html>
       {campaigns}
       <span class="count"><b>{flagged}</b> / {total} flagged</span>
     </div>
+    {approvals}
     <div class="wrap">
       <div class="panel">
         <table>

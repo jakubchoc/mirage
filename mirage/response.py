@@ -38,6 +38,7 @@ from .decoy import Decoy, mint
 from .detector import Verdict, verdict_confidently_hostile
 
 if TYPE_CHECKING:
+    from .approval import ApprovalLedger
     from .engine import Detection
 
 SUSTAINED_SCORE = 0.65
@@ -65,10 +66,15 @@ class Response:
     reason: str
     delay_seconds: float = 0.0
     decoy: Decoy | None = None
+    awaiting: Stance | None = None   # in supervised mode, the stance held for operator approval
 
     @property
     def label(self) -> str:
         return self.stance.name
+
+    @property
+    def awaiting_approval(self) -> bool:
+        return self.awaiting is not None
 
 
 @dataclass
@@ -82,20 +88,30 @@ class Responder:
     app: AppModel
     secret: bytes
     tarpit_seconds: float = TARPIT_SECONDS
+    approvals: ApprovalLedger | None = None
 
     def respond(self, detection: Detection) -> Response:
         if not detection.verdict.is_attacker:
             return Response(Stance.OBSERVE, detection.actor, "behaves within normal bounds")
-        stance = self._escalation(detection)
+        proposed = self._escalation(detection)
+        stance = proposed
         held = stance > Stance.WARN and not verdict_confidently_hostile(detection.verdict)
         if held:
             stance = Stance.WARN
+
+        awaiting = None
+        if not held and stance > Stance.WARN and self.approvals is not None:
+            if not self.approvals.clear_for(detection.actor, stance, self._reason(stance, detection)):
+                awaiting = stance
+                stance = Stance.WARN
+
         return Response(
             stance=stance,
             actor=detection.actor,
-            reason=self._reason(stance, detection, held),
+            reason=self._reason(stance, detection, held, awaiting),
             delay_seconds=self.tarpit_seconds if stance >= Stance.SLOW else 0.0,
             decoy=mint(self.app, detection.actor, self.secret) if stance == Stance.DECOY else None,
+            awaiting=awaiting,
         )
 
     def _escalation(self, detection: Detection) -> Stance:
@@ -105,8 +121,12 @@ class Responder:
             return Stance.SLOW
         return Stance.WARN
 
-    def _reason(self, stance: Stance, detection: Detection, held: bool = False) -> str:
+    def _reason(self, stance: Stance, detection: Detection, held: bool = False,
+                awaiting: Stance | None = None) -> str:
         head = detection.verdict.evidence[0] if detection.verdict.evidence else "hostile behavior"
+        if awaiting is not None:
+            return (f"proposes {awaiting.name} — awaiting operator approval; held at warn, "
+                    f"the attacker sees no change until you decide ({head})")
         if held:
             return (f"flagged, but a possible false positive — held at warn for review, "
                     f"no tarpit or decoy until confirmed ({head})")

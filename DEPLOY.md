@@ -52,6 +52,7 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_LLM_TEMPERATURE` | sampling temperature | endpoint default |
 | `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the false-positive verifier on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
 | `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
+| `MIRAGE_APPROVAL` | `supervised` holds slow/decoy for your approval in the console; `auto` acts on its own | `auto` |
 
 The LLM backend is shared: the **edge** uses it to write believable decoy
 content, the **console** uses it for the analyst and the verifier, and the

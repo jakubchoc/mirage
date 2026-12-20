@@ -44,7 +44,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import evidence, report
+from . import approval, evidence, report
 from .agentbait import BEACON_ROOT, AgentBait
 from .agentlure import AgentLure
 from .appmodel import learn
@@ -206,7 +206,8 @@ def _parse_for(args: argparse.Namespace):
 def _watch(args: argparse.Namespace) -> None:
     parse = _parse_for(args)
     prior = [] if args.logfile == "-" else _safe_read(args.logfile, parse)
-    responder = _responder(prior)
+    approvals = approval.from_env()
+    responder = _responder(prior, approvals)
     engine = Engine(window=args.window, memory=_known_actors(), responder=responder,
                     tripwire=Tripwire(), group_by=group_field(args.group_by))
     threading.Thread(
@@ -222,9 +223,11 @@ def _watch(args: argparse.Namespace) -> None:
     threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
     print(f"MIRAGE watching {args.logfile} — console at http://{args.host}:{args.port}")
     print(f"notifications → {notifier.targets}")
+    if approvals.supervised:
+        print("approval mode: SUPERVISED — slow/decoy are held until you approve them in the console")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
-              llm=llm, verifier=verifier)
+              llm=llm, verifier=verifier, approvals=approvals)
     except KeyboardInterrupt:
         pass
 
@@ -425,9 +428,10 @@ def _respond(args: argparse.Namespace) -> None:
             print(f"               -> responses delayed to {response.delay_seconds:.0f}s")
 
 
-def _responder(records: list) -> Responder:
-    """A responder primed to mint decoys that fit the app in these records."""
-    return Responder(app=learn(records), secret=load_or_create())
+def _responder(records: list, approvals: approval.ApprovalLedger | None = None) -> Responder:
+    """A responder primed to mint decoys that fit the app in these records. In
+    supervised mode the ledger holds consequential actions for operator approval."""
+    return Responder(app=learn(records), secret=load_or_create(), approvals=approvals)
 
 
 def _safe_read(path: str, parse=None) -> list:
@@ -440,7 +444,8 @@ def _safe_read(path: str, parse=None) -> list:
 
 def _trap(args: argparse.Namespace) -> None:
     records = read_all(args.logfile)
-    responder = _responder(records)
+    approvals = approval.from_env()
+    responder = _responder(records, approvals)
     tripwire = Tripwire()
     engine = Engine(memory=_known_actors(), responder=responder, tripwire=tripwire)
     for record in records:
@@ -478,7 +483,7 @@ def _trap(args: argparse.Namespace) -> None:
     print(f"  curl {base}<path-from-A>                                # walking it is an agent signal; the key never arrives")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
-              llm=llm, verifier=verifier)
+              llm=llm, verifier=verifier, approvals=approvals)
     except KeyboardInterrupt:
         pass
 

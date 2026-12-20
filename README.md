@@ -259,6 +259,7 @@ CONCEPT.md              the full concept (problem, pillars, architecture, roadma
 CLAUDE.md               working conventions for this repo
 docs/
   deception.md          pillar-2 canary/deception design
+  agent-lure.md         design: instruction injection that only an AI attacker bites (unguessable from this public repo)
   watermarking.md       recon->exploit linkage design + honest prior art
   prior-art.md          where MIRAGE sits vs Thinkst, F5 Shape, deception grids, LLM-agent honeypots
 mirage/                 the detection spine (pillar 1, runnable)

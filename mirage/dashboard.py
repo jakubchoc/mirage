@@ -55,7 +55,22 @@ _ICONS = {
     "settings-2": '<path d="M20 7h-9"/><path d="M14 17H5"/>'
                   '<circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
     "chevron": '<path d="m9 18 6-6-6-6"/>',
+    "search": '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    "crosshair": '<circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/>'
+                 '<line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/>'
+                 '<line x1="12" x2="12" y1="22" y2="18"/>',
+    "eye": '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+    "file-text": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>'
+                 '<path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
 }
+
+
+def _section(icon: str, title: str, body: str) -> str:
+    """A titled section card — ARTEX's shadcn pattern: an icon + a plain,
+    sentence-case title over the card's content, the separation carried by the
+    card chrome itself (rounded, a hairline ring), not a heavy rule."""
+    return (f'<div class="section"><div class="section-title">{_icon(icon)}'
+            f'<span>{html.escape(title)}</span></div>{body}</div>')
 
 _STANCE_CLASS = {Stance.WARN: "warn", Stance.SLOW: "slow", Stance.DECOY: "decoy"}
 
@@ -143,12 +158,11 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
     detail = f"""
       <tr class="detail" id="detail-{index}"><td colspan="{_COLUMNS}">
         {_analyst(assessment, incident.response.label if incident.response else None, verification)}
-        <div class="section"><div class="section-title">How MIRAGE reached this</div>
-          <ol class="reasoning">{_reasoning(incident, campaign, verification)}</ol></div>
-        <div class="section"><div class="section-title">Response taken</div>
-          <div class="story">{_story(incident)}</div></div>
+        {_section("search", "How MIRAGE reached this",
+                  f'<ol class="reasoning">{_reasoning(incident, campaign, verification)}</ol>')}
+        {_section("shield-alert", "Response taken", f'<div class="story">{_story(incident)}</div>')}
         {_decoy_preview_section(decoy_preview)}
-        <div class="section"><div class="section-title">What the decoy revealed</div>{_intel(incident)}</div>
+        {_section("eye", "What the decoy revealed", _intel(incident))}
         {_evidence_section(package, live)}
       </td></tr>"""
     return f'<tbody class="incident">{head}{detail}</tbody>'
@@ -159,17 +173,16 @@ def _decoy_preview_section(preview: tuple[str, str] | None) -> str:
         return ""
     path, body = preview
     snippet = body if len(body) <= 900 else body[:900] + "\n…"
-    return (f'<div class="section"><div class="section-title">Decoy served (preview)</div>'
-            f'<p class="muted">The app-native fake planted at <span class="mono">{html.escape(path)}</span>'
-            f' — a representative deterministic render; a live decoy is LLM-written when a model is configured.</p>'
-            f'<pre class="decoy-body">{html.escape(snippet)}</pre></div>')
+    inner = (f'<p class="muted">The app-native fake planted at <span class="mono">{html.escape(path)}</span>'
+             f' — a representative deterministic render; a live decoy is LLM-written when a model is configured.</p>'
+             f'<pre class="decoy-body">{html.escape(snippet)}</pre>')
+    return _section("crosshair", "Decoy served (preview)", inner)
 
 
 def _evidence_section(package: EvidencePackage | None, live: bool = False) -> str:
     if package is None:
         return ""
-    return (f'<div class="section"><div class="section-title">Evidence (for a report)</div>'
-            f'{_evidence_package(package, live)}</div>')
+    return _section("file-text", "Evidence (for a report)", _evidence_package(package, live))
 
 
 def _evidence_package(package: EvidencePackage, live: bool = False) -> str:
@@ -203,12 +216,13 @@ def _evidence_export(package: EvidencePackage, live: bool) -> str:
 def _analyst(assessment: Assessment | None, taken: str | None,
              verification: Verification | None = None) -> str:
     if assessment is None:
-        return ('<div class="analyst pending"><div class="section-title">Analyst</div>'
+        return ('<div class="analyst pending"><div class="section-title">'
+                f'{_icon("brain")}<span>Analyst</span></div>'
                 '<p class="muted">Assessing…</p></div>')
     source = "Claude" if "claude" in assessment.source.lower() else html.escape(assessment.source)
     return f"""
       <div class="analyst">
-        <div class="analyst-head"><span class="section-title">Analyst</span>
+        <div class="analyst-head"><span class="section-title">{_icon("brain")}<span>Analyst</span></span>
           {_stance_suggestion(assessment.stance, taken)}
           {_verify_chip(verification)}
           <span class="conf-chip {html.escape(assessment.confidence)}">{html.escape(assessment.confidence)} confidence</span>
@@ -455,15 +469,11 @@ _PAGE = """<!doctype html>
   .step-detail {{ color:var(--muted-foreground); font-size:13px; }}
   .step code {{ font-family:ui-monospace,Menlo,monospace; font-size:12px; background:var(--muted);
                 border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--foreground); }}
-  .section {{ background:var(--background); border:1px solid var(--border); border-radius:8px;
-              padding:13px 16px; margin-top:12px; }}
-  .section-title {{ display:inline-flex; align-items:center; gap:8px; font-size:12px;
-                    text-transform:uppercase; letter-spacing:0.05em; font-weight:700;
-                    color:var(--foreground); margin-bottom:8px; }}
-  .section-title::before {{ content:""; flex:none; width:3px; height:13px; border-radius:2px;
-                            background:var(--primary); }}
-  .section > .section-title {{ display:flex; margin:0 0 11px; padding-bottom:10px;
-                               border-bottom:1px solid var(--border); }}
+  .section {{ background:var(--background); border-radius:12px; padding:16px; margin-top:12px;
+              box-shadow:inset 0 0 0 1px color-mix(in oklch, var(--foreground) 10%, transparent); }}
+  .section-title {{ display:flex; align-items:center; gap:8px; font-size:15px; font-weight:500;
+                    color:var(--foreground); margin-bottom:10px; }}
+  .section-title .ico {{ width:15px; height:15px; flex:none; color:var(--muted-foreground); }}
   ul.evidence {{ margin:0; padding-left:18px; color:var(--foreground); font-size:13px; }}
   ul.evidence li {{ margin:3px 0; }}
   ol.reasoning {{ margin:4px 0 2px; padding-left:22px; color:var(--foreground); font-size:13px; }}
@@ -488,9 +498,9 @@ _PAGE = """<!doctype html>
   a.dl:hover {{ background:var(--accent); }}
   .ua {{ max-width:260px; overflow:hidden; text-overflow:ellipsis; }}
 
-  .analyst {{ background:var(--background); border:1px solid var(--border); border-radius:8px;
-              padding:12px 14px; margin:12px 0 4px; }}
-  .analyst-head {{ display:flex; align-items:center; gap:10px; margin-bottom:8px; }}
+  .analyst {{ background:var(--background); border-radius:12px; padding:16px; margin:12px 0 0;
+              box-shadow:inset 0 0 0 1px color-mix(in oklch, var(--foreground) 10%, transparent); }}
+  .analyst-head {{ display:flex; align-items:center; gap:10px; margin-bottom:10px; }}
   .analyst-head .section-title {{ margin:0; }}
   .conf-chip {{ font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:0.03em;
                 padding:1px 8px; border-radius:999px; border:1px solid var(--border);

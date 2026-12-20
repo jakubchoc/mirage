@@ -145,7 +145,8 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
         {_analyst(assessment, incident.response.label if incident.response else None, verification)}
         <div class="section"><div class="section-title">How MIRAGE reached this</div>
           <ol class="reasoning">{_reasoning(incident, campaign, verification)}</ol></div>
-        <div class="story">{_story(incident)}</div>
+        <div class="section"><div class="section-title">Response taken</div>
+          <div class="story">{_story(incident)}</div></div>
         {_decoy_preview_section(decoy_preview)}
         <div class="section"><div class="section-title">What the decoy revealed</div>{_intel(incident)}</div>
         {_evidence_section(package, live)}
@@ -443,7 +444,7 @@ _PAGE = """<!doctype html>
   tr.detail {{ display:none; }}
   tbody.incident.open tr.detail {{ display:table-row; }}
   tr.detail > td {{ padding:4px 24px 20px 42px; background:var(--muted); }}
-  .story {{ display:flex; flex-direction:column; gap:0; margin:8px 0 18px; }}
+  .story {{ display:flex; flex-direction:column; gap:0; margin:2px 0 0; }}
   .step {{ display:flex; align-items:baseline; gap:10px; padding:7px 0 7px 16px; position:relative;
            border-left:2px solid var(--border); }}
   .step .dot {{ position:absolute; left:-5px; top:11px; width:8px; height:8px; border-radius:999px; }}
@@ -452,11 +453,17 @@ _PAGE = """<!doctype html>
   .step.decoy .dot {{ background:var(--decoy); }}
   .step-title {{ font-weight:600; font-size:13px; white-space:nowrap; }}
   .step-detail {{ color:var(--muted-foreground); font-size:13px; }}
-  .step code {{ font-family:ui-monospace,Menlo,monospace; font-size:12px; background:var(--background);
+  .step code {{ font-family:ui-monospace,Menlo,monospace; font-size:12px; background:var(--muted);
                 border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--foreground); }}
-  .section {{ margin-top:16px; }}
-  .section-title {{ font-size:11px; text-transform:uppercase; letter-spacing:0.04em; font-weight:600;
-                    color:var(--muted-foreground); margin-bottom:8px; }}
+  .section {{ background:var(--background); border:1px solid var(--border); border-radius:8px;
+              padding:13px 16px; margin-top:12px; }}
+  .section-title {{ display:inline-flex; align-items:center; gap:8px; font-size:12px;
+                    text-transform:uppercase; letter-spacing:0.05em; font-weight:700;
+                    color:var(--foreground); margin-bottom:8px; }}
+  .section-title::before {{ content:""; flex:none; width:3px; height:13px; border-radius:2px;
+                            background:var(--primary); }}
+  .section > .section-title {{ display:flex; margin:0 0 11px; padding-bottom:10px;
+                               border-bottom:1px solid var(--border); }}
   ul.evidence {{ margin:0; padding-left:18px; color:var(--foreground); font-size:13px; }}
   ul.evidence li {{ margin:3px 0; }}
   ol.reasoning {{ margin:4px 0 2px; padding-left:22px; color:var(--foreground); font-size:13px; }}

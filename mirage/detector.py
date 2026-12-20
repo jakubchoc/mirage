@@ -135,6 +135,16 @@ def _payload_classes(path: str) -> set[str]:
     return {name for name, pattern in _PAYLOAD_CLASSES if pattern.search(decoded)}
 
 
+def payload_classes(requests: list[Request]) -> set[str]:
+    """Every injection class observed across a session — the public view of the
+    per-request matcher, for callers that annotate or report a verdict (e.g. the
+    evidence package, which maps the classes to standard CWE/ATT&CK references)."""
+    found: set[str] = set()
+    for request in requests:
+        found |= _payload_classes(request.path)
+    return found
+
+
 @dataclass(frozen=True)
 class Signal:
     name: str

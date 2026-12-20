@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
+from . import detector, knowledge
 from .tripwire import TIER_CREDENTIAL, Touch
 
 if TYPE_CHECKING:
@@ -58,6 +59,7 @@ class Inference:
     evidence: tuple[str, ...]
     returning: bool
     assessment: dict | None
+    references: tuple[knowledge.Reference, ...] = ()
     disclaimer: str = _DISCLAIMER
 
 
@@ -79,6 +81,7 @@ def build(incident: Incident, secret: bytes, assessment: Assessment | None = Non
     facts = _chain(_observed_facts(incident))
     chain_head = facts[-1].entry_hash if facts else ""
     case_id = f"case-{_slug(detection.actor)}-{int(created_at)}"
+    classes = detector.payload_classes(detection.requests)
     inference = Inference(
         actor=detection.actor,
         mode=detection.verdict.mode,
@@ -86,6 +89,7 @@ def build(incident: Incident, secret: bytes, assessment: Assessment | None = Non
         evidence=tuple(detection.verdict.evidence),
         returning=bool(detection.identity and detection.identity.is_returning),
         assessment=_assessment_dict(assessment),
+        references=knowledge.references_for(detection.verdict.mode, classes),
     )
     return EvidencePackage(case_id, created_at, facts, inference, chain_head,
                            _sign(secret, case_id, created_at, chain_head))
@@ -124,6 +128,7 @@ def to_json(package: EvidencePackage) -> str:
             "evidence": list(package.inference.evidence),
             "returning": package.inference.returning,
             "assessment": package.inference.assessment,
+            "references": [knowledge.as_dict(reference) for reference in package.inference.references],
             "disclaimer": package.inference.disclaimer,
         },
         "integrity": {"chain_head": package.chain_head, "signature": package.signature,
@@ -140,6 +145,9 @@ def summary(package: EvidencePackage) -> str:
         f"  inference: {package.inference.mode} score {package.inference.score:.2f}"
         f"{' · returning actor' if package.inference.returning else ''}",
     ]
+    if package.inference.references:
+        lines.append("  classified as: "
+                     + ", ".join(reference.label for reference in package.inference.references))
     if origin:
         lines.append(f"  real origin revealed: {origin.get('source_ip') or 'unknown'} "
                      f"(credential reuse, {origin.get('user_agent') or 'no UA'})")

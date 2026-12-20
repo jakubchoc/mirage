@@ -52,7 +52,16 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_LLM_TEMPERATURE` | sampling temperature | endpoint default |
 | `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the false-positive verifier on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
 | `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
+| `MIRAGE_AUTONOMY` | `autonomous` lets the analyst's call drive the response; `advise` lets the rule decide and the brain only annotate | `advise` |
 | `MIRAGE_APPROVAL` | `supervised` holds slow/decoy for your approval in the console; `auto` acts on its own | `auto` |
+
+**The brain's gear selector** is these two knobs together. `advise` + `auto` is
+the default (the rule acts autonomously, the analyst advises). Turn `MIRAGE_AUTONOMY`
+to `autonomous` to let the brain's call drive; add `MIRAGE_APPROVAL=supervised`
+to keep a human in the loop on every consequential (slow/decoy) move. Whatever
+the gear, the deterministic safety floor never moves — the brain can de-escalate
+freely but can never escalate past a confidently-hostile verdict, so a marginal
+signal is never tarpitted or routed to a decoy on the model's say-so alone.
 
 The LLM backend is shared: the **edge** uses it to write believable decoy
 content, the **console** uses it for the analyst and the verifier, and the

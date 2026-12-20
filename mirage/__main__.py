@@ -64,7 +64,7 @@ from .llm import from_env
 from .memory import DEFAULT_DB, ActorMemory
 from .mimicry import body_for, previews_for
 from .notify import Notifier, notifier_from_env
-from .response import TARPIT_SECONDS, Responder, Stance
+from .response import TARPIT_SECONDS, Autonomy, Responder, Stance, autonomy_from_env
 from .secret import load_or_create
 from .server import DEFAULT_HOST, DEFAULT_PORT, serve
 from .trap import DEFAULT_TRAP_PORT, RECON_SURFACE_PATH, Trap, serve_trap
@@ -207,7 +207,10 @@ def _watch(args: argparse.Namespace) -> None:
     parse = _parse_for(args)
     prior = [] if args.logfile == "-" else _safe_read(args.logfile, parse)
     approvals = approval.from_env()
-    responder = _responder(prior, approvals)
+    autonomy = autonomy_from_env()
+    llm = from_env()
+    analyst = Analyst(llm)
+    responder = _responder(prior, approvals, autonomy, analyst.suggested_stance)
     engine = Engine(window=args.window, memory=_known_actors(), responder=responder,
                     tripwire=Tripwire(), group_by=group_field(args.group_by))
     threading.Thread(
@@ -216,13 +219,12 @@ def _watch(args: argparse.Namespace) -> None:
         kwargs={"from_start": not args.no_replay, "parse": parse},
         daemon=True,
     ).start()
-    llm = from_env()
-    analyst = Analyst(llm)
     verifier = Verifier(verifier_from_env())
     notifier = notifier_from_env()
     threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
     print(f"MIRAGE watching {args.logfile} — console at http://{args.host}:{args.port}")
     print(f"notifications → {notifier.targets}")
+    print(f"brain: {autonomy.value}" + (" — the analyst's call drives the response" if autonomy is Autonomy.AUTONOMOUS else " — the analyst advises, the rule acts"))
     if approvals.supervised:
         print("approval mode: SUPERVISED — slow/decoy are held until you approve them in the console")
     try:
@@ -428,10 +430,13 @@ def _respond(args: argparse.Namespace) -> None:
             print(f"               -> responses delayed to {response.delay_seconds:.0f}s")
 
 
-def _responder(records: list, approvals: approval.ApprovalLedger | None = None) -> Responder:
+def _responder(records: list, approvals: approval.ApprovalLedger | None = None,
+               autonomy: Autonomy = Autonomy.ADVISE, stance_source=None) -> Responder:
     """A responder primed to mint decoys that fit the app in these records. In
-    supervised mode the ledger holds consequential actions for operator approval."""
-    return Responder(app=learn(records), secret=load_or_create(), approvals=approvals)
+    supervised mode the ledger holds consequential actions for operator approval;
+    in autonomous mode the analyst's stance (stance_source) drives the response."""
+    return Responder(app=learn(records), secret=load_or_create(), approvals=approvals,
+                     autonomy=autonomy, stance_source=stance_source)
 
 
 def _safe_read(path: str, parse=None) -> list:
@@ -445,13 +450,15 @@ def _safe_read(path: str, parse=None) -> list:
 def _trap(args: argparse.Namespace) -> None:
     records = read_all(args.logfile)
     approvals = approval.from_env()
-    responder = _responder(records, approvals)
+    autonomy = autonomy_from_env()
+    llm = from_env()
+    analyst = Analyst(llm)
+    responder = _responder(records, approvals, autonomy, analyst.suggested_stance)
     tripwire = Tripwire()
     engine = Engine(memory=_known_actors(), responder=responder, tripwire=tripwire)
     for record in records:
         engine.add(record)
 
-    llm = from_env()
     watermarker = Watermarker(responder.app, load_or_create(), LinkageStore())
     agentbait = AgentBait(load_or_create(), LinkageStore(_AGENTBAIT_DB))
     agentlure = AgentLure(load_or_create(), LinkageStore(_AGENTLURE_DB), llm)
@@ -462,12 +469,14 @@ def _trap(args: argparse.Namespace) -> None:
         trap.arm(decoy, body_for(responder.app, decoy, llm))
 
     threading.Thread(target=serve_trap, args=(trap, args.host, args.trap_port), daemon=True).start()
-    analyst = Analyst(llm)
     verifier = Verifier(verifier_from_env())
     notifier = notifier_from_env()
     threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
     base = f"http://{args.host}:{args.trap_port}"
     print(f"MIRAGE trap — console http://{args.host}:{args.port}  decoy surface {base}")
+    print(f"brain: {autonomy.value}" + (" — the analyst's call drives the response" if autonomy is Autonomy.AUTONOMOUS else " — the analyst advises, the rule acts"))
+    if approvals.supervised:
+        print("approval mode: SUPERVISED — slow/decoy are held until you approve them in the console")
     print(f"{len(decoys)} decoys armed. Trip one to see it land in the console:")
     for decoy in decoys:
         print(f"  curl {base}{decoy.path}")

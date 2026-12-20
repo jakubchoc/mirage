@@ -36,7 +36,12 @@ machine. `approval.py` is the supervised-autonomy gate (the blue mirror of
 ARTEX's ask_operator): with `MIRAGE_APPROVAL=supervised` a consequential rung
 (slow/decoy) is held at WARN — the attacker sees no change — until the operator
 approves it from the console (Approve/Decline, localhost only); `auto` (default)
-keeps the old autonomy. `trap.py` serves the decoy surface and catches a real bite. `notify.py` alerts
+keeps the old autonomy. `MIRAGE_AUTONOMY` is the other half of the gear selector:
+`advise` (default) lets the deterministic rule decide and the analyst only
+annotate; `autonomous` lets the analyst's stance (`Analyst.suggested_stance`)
+drive the response — still behind the same safety floor
+(`verdict_confidently_hostile`), so the brain can de-escalate but never escalate
+past a confidently-hostile verdict. `trap.py` serves the decoy surface and catches a real bite. `notify.py` alerts
 the operator the moment the responder acts (stance ≥ warn) — always to the
 terminal, and to a webhook when `MIRAGE_NOTIFY_WEBHOOK` is set (Slack/Discord/
 custom) — out-of-band on the warm thread, deduped per source+stance, a failing

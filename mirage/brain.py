@@ -70,6 +70,7 @@ class Analyst:
     def __init__(self, llm: Llm | None = None):
         self._llm = llm
         self._cache: dict[str, Assessment] = {}
+        self._stance_by_actor: dict[str, str] = {}
         self._lock = threading.Lock()
 
     def assess(self, incident: Incident, campaign: CampaignContext | None = None) -> Assessment:
@@ -77,12 +78,24 @@ class Analyst:
         key = _cache_key(incident, campaign)
         with self._lock:
             cached = self._cache.get(key)
-        if cached is not None:
-            return cached
-        assessment = assess(incident, self._llm, campaign)
+        if cached is None:
+            cached = assess(incident, self._llm, campaign)
+            with self._lock:
+                self._cache[key] = cached
         with self._lock:
-            self._cache[key] = assessment
-        return assessment
+            self._stance_by_actor[incident.detection.actor] = cached.stance
+        return cached
+
+    def suggested_stance(self, actor: str) -> Stance | None:
+        """The analyst's latest proposed stance for an actor, as a Stance — for
+        autonomous mode, where the brain's call drives the response instead of
+        only annotating it. None until the analyst has assessed the actor."""
+        with self._lock:
+            name = self._stance_by_actor.get(actor)
+        try:
+            return Stance[name.upper()] if name else None
+        except KeyError:
+            return None
 
     def cached(self, incident: Incident, campaign: CampaignContext | None = None) -> Assessment | None:
         """Return the assessment only if already computed — never blocks."""

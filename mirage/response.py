@@ -29,8 +29,10 @@ opinion the operator sees, and can prompt a manual escalation of a held flag.
 """
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import Enum, IntEnum
 from typing import TYPE_CHECKING
 
 from .appmodel import AppModel
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
     from .approval import ApprovalLedger
     from .engine import Detection
 
+ENV_AUTONOMY = "MIRAGE_AUTONOMY"
 SUSTAINED_SCORE = 0.65
 COMMITTED_SCORE = 0.80
 TARPIT_SECONDS = 8.0
@@ -57,6 +60,25 @@ class Stance(IntEnum):
     WARN = 1
     SLOW = 2
     DECOY = 3
+
+
+class Autonomy(Enum):
+    """The brain's gear selector — who chooses the stance.
+
+    ADVISE (default): the deterministic rule decides; the analyst only annotates
+    (its suggestion shows in the console, the rule still acts). AUTONOMOUS: the
+    analyst's call drives the response. Either way the deterministic safety floor
+    is never removed — a consequential rung still needs a confidently-hostile
+    verdict, and supervised approval still gates it — so the brain can de-escalate
+    freely but can never escalate past what the rule's gate already permits.
+    """
+    ADVISE = "advise"
+    AUTONOMOUS = "autonomous"
+
+
+def autonomy_from_env() -> Autonomy:
+    raw = os.environ.get(ENV_AUTONOMY, "advise").strip().lower()
+    return Autonomy.AUTONOMOUS if raw in ("autonomous", "full", "drive", "on", "1", "true") else Autonomy.ADVISE
 
 
 @dataclass(frozen=True)
@@ -89,12 +111,23 @@ class Responder:
     secret: bytes
     tarpit_seconds: float = TARPIT_SECONDS
     approvals: ApprovalLedger | None = None
+    autonomy: Autonomy = Autonomy.ADVISE
+    stance_source: Callable[[str], Stance | None] | None = None
 
     def respond(self, detection: Detection) -> Response:
         if not detection.verdict.is_attacker:
             return Response(Stance.OBSERVE, detection.actor, "behaves within normal bounds")
-        proposed = self._escalation(detection)
-        stance = proposed
+        rule_stance = self._escalation(detection)
+
+        stance, driven = rule_stance, False
+        if self.autonomy is Autonomy.AUTONOMOUS and self.stance_source is not None:
+            brain_stance = self.stance_source(detection.actor)
+            if brain_stance is not None:
+                stance, driven = brain_stance, True
+
+        # Safety floor (never removed, even when the brain drives): a consequential
+        # rung needs a confidently-hostile verdict. The brain may de-escalate freely
+        # but can never escalate past what this deterministic gate permits.
         held = stance > Stance.WARN and not verdict_confidently_hostile(detection.verdict)
         if held:
             stance = Stance.WARN
@@ -108,7 +141,7 @@ class Responder:
         return Response(
             stance=stance,
             actor=detection.actor,
-            reason=self._reason(stance, detection, held, awaiting),
+            reason=self._reason(stance, detection, held, awaiting, driven, rule_stance),
             delay_seconds=self.tarpit_seconds if stance >= Stance.SLOW else 0.0,
             decoy=mint(self.app, detection.actor, self.secret) if stance == Stance.DECOY else None,
             awaiting=awaiting,
@@ -122,14 +155,25 @@ class Responder:
         return Stance.WARN
 
     def _reason(self, stance: Stance, detection: Detection, held: bool = False,
-                awaiting: Stance | None = None) -> str:
+                awaiting: Stance | None = None, driven: bool = False,
+                rule_stance: Stance | None = None) -> str:
         head = detection.verdict.evidence[0] if detection.verdict.evidence else "hostile behavior"
+        lead = ""
+        if driven:
+            diverged = rule_stance is not None and rule_stance != stance and awaiting is None
+            lead = (f"analyst-driven (rule said {rule_stance.name}) — " if diverged
+                    else "analyst-driven — ")
         if awaiting is not None:
-            return (f"proposes {awaiting.name} — awaiting operator approval; held at warn, "
+            return (f"{lead}proposes {awaiting.name} — awaiting operator approval; held at warn, "
                     f"the attacker sees no change until you decide ({head})")
         if held:
-            return (f"flagged, but a possible false positive — held at warn for review, "
+            return (f"{lead}flagged, but a possible false positive — held at warn for review, "
                     f"no tarpit or decoy until confirmed ({head})")
+        if lead:
+            return f"{lead}{self._base_reason(stance, detection, head)}"
+        return self._base_reason(stance, detection, head)
+
+    def _base_reason(self, stance: Stance, detection: Detection, head: str) -> str:
         if stance is Stance.DECOY:
             return f"committed a hostile act — {head}"
         if stance is Stance.SLOW:

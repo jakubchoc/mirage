@@ -68,6 +68,7 @@ class Request:
     path: str
     status: int
     timestamp: float
+    src: str = ""        # client address, carried for display/grouping only — never read by any feature below (the fingerprint stays identity-blind)
 
 
 def extract_features(requests: list[Request]) -> Vector:

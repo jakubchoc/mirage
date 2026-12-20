@@ -38,6 +38,22 @@ class Detection:
     verdict: Verdict
     identity: Recognition | None = None
 
+    @property
+    def sources(self) -> tuple[str, ...]:
+        """The distinct client addresses this session's requests came from — for
+        display only (the verdict never reads them). Empty when the log carries no
+        address (e.g. the native-JSONL lab, all one host)."""
+        return tuple(sorted({request.src for request in self.requests if request.src}))
+
+    @property
+    def source(self) -> str:
+        sources = self.sources
+        if not sources:
+            return ""
+        if len(sources) == 1:
+            return sources[0]
+        return f"{sources[0]} +{len(sources) - 1}"
+
 
 def detect(records: list[Record], group_by: str | None = None) -> list[list[Request]]:
     """Recover candidate actor sessions from a flat window of requests.

@@ -341,8 +341,9 @@ def _actor_cell(detection, campaign: str | None) -> str:
     identity = detection.identity
     name = html.escape(identity.actor_id) if identity is not None else html.escape(detection.actor)
     tag = f'<span class="campaign">campaign {html.escape(campaign)}</span>' if campaign else ""
+    origin = f'<div class="origin">{html.escape(detection.source)}</div>' if detection.source else ""
     seen = f'<div class="seen">seen {identity.sightings}×</div>' if identity is not None else ""
-    return f"{name}{tag}{seen}"
+    return f"{name}{tag}{origin}{seen}"
 
 
 def _session_stats(requests: list[Request]) -> dict[str, float]:
@@ -418,6 +419,7 @@ _PAGE = """<!doctype html>
   .actor {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }}
   .actor .seen {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:11px;
                   color:var(--muted-foreground); margin-top:2px; }}
+  .actor .origin {{ font-size:11px; color:var(--muted-foreground); margin-top:2px; }}
   .actor .campaign {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:10px; font-weight:600;
                       margin-left:8px; padding:1px 7px; border-radius:999px; vertical-align:middle;
                       color:var(--slow); border:1px solid color-mix(in oklch, var(--slow) 40%, var(--border)); }}

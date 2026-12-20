@@ -196,7 +196,8 @@ Grouping turns a diluted miss into a clean flag while leaving a real browser
 untouched ([`experiments/interleaved/RESULTS.md`](experiments/interleaved/RESULTS.md)).
 Behind a CDN/proxy, log the real client IP (`CF-Connecting-IP` / first
 `X-Forwarded-For` hop) or every visitor collapses into one group — `connect` warns
-when it sees only one.
+when it sees only one. The console shows each actor's source address next to its
+label (for display only — the verdict still never reads it).
 
 Or run it in front of your app with one command — see [DEPLOY.md](DEPLOY.md):
 

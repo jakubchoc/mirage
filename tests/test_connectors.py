@@ -134,6 +134,24 @@ class FieldMapTest(unittest.TestCase):
         self.assertEqual(record["ts"], 1609459200.0)
 
 
+class DetectionSourceTest(unittest.TestCase):
+    def _detection(self, *srcs):
+        from mirage.detector import Verdict
+        from mirage.engine import Detection
+        from mirage.fingerprint import Request
+        requests = [Request("/x", 200, float(i), src) for i, src in enumerate(srcs)]
+        return Detection("actor 01", requests, Verdict(False, 0.0, "none", ()))
+
+    def test_single_source_is_shown_plainly(self):
+        self.assertEqual(self._detection("1.1.1.1", "1.1.1.1").source, "1.1.1.1")
+
+    def test_multiple_sources_are_summarized(self):
+        self.assertEqual(self._detection("1.1.1.1", "2.2.2.2", "3.3.3.3").source, "1.1.1.1 +2")
+
+    def test_no_source_is_blank(self):
+        self.assertEqual(self._detection("", "").source, "")
+
+
 class GroupFieldTest(unittest.TestCase):
     def test_choices_map_to_record_fields(self):
         self.assertEqual(group_field("ip"), "src")

@@ -27,7 +27,9 @@ class Reference:
 
     @property
     def label(self) -> str:
-        return f"{self.scheme} {self.id}"
+        """A compact label: the id already carries the scheme for CWE (CWE-89), so
+        only prepend it where it adds information (ATT&CK T1190)."""
+        return self.id if self.id.startswith(self.scheme) else f"{self.scheme} {self.id}"
 
 
 _T1595 = Reference("ATT&CK", "T1595", "Active Scanning",

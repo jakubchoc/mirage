@@ -2,6 +2,7 @@
 
     python -m mirage watch <logfile>   follow a live request log, serve the console
     python -m mirage scan  <logfile>   classify a finished log once, write an HTML report
+    python -m mirage report <logfile>  render a portable incident report (Markdown) for handoff
     python -m mirage connect <logfile> preview how a log parses before watching it
     python -m mirage learn <logfile>   profile the defended app from its own traffic
     python -m mirage decoy <logfile>   mint a keyed decoy for each flagged actor
@@ -13,7 +14,11 @@
 
 watch is the running defender: it tails the log, keeps a rolling window, and
 serves a self-refreshing console on localhost. scan is the one-shot equivalent
-for a log that is already complete. learn builds the model of the defended app
+for a log that is already complete. report renders a portable Markdown incident
+report per flagged actor — verdict, cited ATT&CK/CWE, the signed evidence chain,
+and a Proof strength section that states honestly what is confirmed versus only
+inferred — the deliverable an operator hands to a colleague, a CERT or the police.
+learn builds the model of the defended app
 (real surface, naming, stack) that believable decoys will later be drawn from.
 decoy runs the whole chain — learn the app, detect the hostile actors, and mint
 each one an app-native keyed decoy (pillar 2). remember gives actors a memory
@@ -39,7 +44,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import evidence
+from . import evidence, report
 from .agentbait import BEACON_ROOT, AgentBait
 from .agentlure import AgentLure
 from .appmodel import learn
@@ -89,6 +94,11 @@ def main() -> None:
     scan.add_argument("logfile")
     scan.add_argument("output", nargs="?", default="mirage.html")
     _add_source_options(scan)
+
+    report_cmd = commands.add_parser("report", help="render a portable incident report (Markdown) for handoff")
+    report_cmd.add_argument("logfile")
+    report_cmd.add_argument("output", nargs="?", default="report.md")
+    _add_source_options(report_cmd)
 
     connect = commands.add_parser("connect", help="preview how MIRAGE reads a log before watching it")
     connect.add_argument("logfile")
@@ -145,6 +155,8 @@ def main() -> None:
         _watch(args)
     elif args.command == "scan":
         _scan(args)
+    elif args.command == "report":
+        _report(args)
     elif args.command == "connect":
         _connect(args)
     elif args.command == "learn":
@@ -243,6 +255,32 @@ def _scan(args: argparse.Namespace) -> None:
                             decoy_previews=previews, verifications=verdicts))
     flagged = sum(incident.detection.verdict.is_attacker for incident in incidents)
     print(f"wrote {args.output}: {len(incidents)} actors discovered, {flagged} flagged attacker")
+
+
+def _report(args: argparse.Namespace) -> None:
+    records = read_all(args.logfile, _parse_for(args))
+    responder = _responder(records)
+    engine = Engine(memory=_known_actors(), responder=responder, tripwire=Tripwire(),
+                    group_by=group_field(args.group_by))
+    for record in records:
+        engine.add(record)
+    incidents = engine.incidents()
+    analyst = Analyst(from_env())
+    verifier = Verifier(verifier_from_env())
+    contexts = context_by_actor(incidents)
+    secret = load_or_create()
+    entries = []
+    for incident in incidents:
+        if not incident.detection.verdict.is_attacker:
+            continue
+        actor = incident.detection.actor
+        assessment = analyst.assess(incident, contexts.get(actor))
+        verification = verifier.review(incident, assessment, contexts.get(actor))
+        package = evidence.build(incident, secret, assessment=assessment)
+        entries.append(report.Entry(incident, package, assessment, verification))
+    with open(args.output, "w", encoding="utf-8") as handle:
+        handle.write(report.render(entries))
+    print(f"wrote {args.output}: {len(entries)} flagged actor(s) reported")
 
 
 def _connect(args: argparse.Namespace) -> None:

@@ -73,6 +73,9 @@ python -m mirage watch /var/log/nginx/access.log --format nginx --group-by ip
 # classify a finished log once, write an HTML report
 python -m mirage scan <logfile> report.html
 
+# render a portable incident report (Markdown) per flagged actor, for handoff
+python -m mirage report <logfile> report.md
+
 # mint a keyed decoy per flagged actor (learn -> detect -> mint)
 python -m mirage decoy <logfile>
 

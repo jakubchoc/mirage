@@ -13,6 +13,10 @@ experiments/layer0/dashboard.html
 .mirage/
 secret.key
 
+# Deployment config holds real endpoints, keys and webhooks — never commit it.
+# .env.example is the tracked template.
+.env
+
 # Generated experiment artifacts (regenerated deterministically by their generator)
 experiments/interleaved/access.log
 

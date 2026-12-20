@@ -9,7 +9,17 @@
 # A per-install secret (decoy/watermark keys) and the request log live in named
 # volumes, shared by both services so their marks match and survive restarts.
 # Point an LLM at MIRAGE with the MIRAGE_LLM_* variables (optional; a local model
-# needs no key — see DEPLOY.md).
+# needs no key). Copy .env.example to .env and compose reads it — see DEPLOY.md.
+
+# The LLM backend is shared: the edge uses it to write believable decoy content,
+# the console uses it for the analyst and the false-positive verifier. Every value
+# is optional — unset leaves MIRAGE on its deterministic fallback.
+x-llm-env: &llm-env
+  MIRAGE_LLM_BASE: "${MIRAGE_LLM_BASE:-}"
+  MIRAGE_LLM_MODEL: "${MIRAGE_LLM_MODEL:-}"
+  MIRAGE_LLM_KEY: "${MIRAGE_LLM_KEY:-}"
+  MIRAGE_LLM_MAX_TOKENS: "${MIRAGE_LLM_MAX_TOKENS:-}"
+  MIRAGE_LLM_TEMPERATURE: "${MIRAGE_LLM_TEMPERATURE:-}"
 
 services:
   edge:
@@ -25,9 +35,7 @@ services:
       - --log
       - /data/requests.jsonl
     environment:
-      MIRAGE_LLM_BASE: "${MIRAGE_LLM_BASE:-}"
-      MIRAGE_LLM_MODEL: "${MIRAGE_LLM_MODEL:-}"
-      MIRAGE_LLM_KEY: "${MIRAGE_LLM_KEY:-}"
+      <<: *llm-env
     ports:
       - "${MIRAGE_EDGE_BIND:-0.0.0.0}:8080:8080"
     volumes:
@@ -46,6 +54,14 @@ services:
       - "0.0.0.0"
       - --port
       - "8600"
+    environment:
+      # The console runs the analyst, the verifier and the operator notifier,
+      # so it needs the LLM backend plus its own two knobs.
+      <<: *llm-env
+      MIRAGE_VERIFIER_BASE: "${MIRAGE_VERIFIER_BASE:-}"
+      MIRAGE_VERIFIER_MODEL: "${MIRAGE_VERIFIER_MODEL:-}"
+      MIRAGE_VERIFIER_KEY: "${MIRAGE_VERIFIER_KEY:-}"
+      MIRAGE_NOTIFY_WEBHOOK: "${MIRAGE_NOTIFY_WEBHOOK:-}"
     ports:
       - "127.0.0.1:8600:8600"
     volumes:

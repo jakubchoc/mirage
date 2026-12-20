@@ -16,6 +16,14 @@ The edge faces the network; the console is the operator's own view and binds
 ## With Docker (one command)
 
 ```bash
+cp .env.example .env     # set MIRAGE_UPSTREAM, and an LLM if you want one
+docker compose up -d
+```
+
+`docker compose` reads `.env` automatically. For a quick throwaway run you can
+skip the file and pass the one required value inline:
+
+```bash
 MIRAGE_UPSTREAM=http://your-app:PORT docker compose up -d
 ```
 
@@ -31,6 +39,8 @@ mints decoys and watermarks — keep it, losing it rotates every mark) and
 
 ### Settings
 
+Every variable is in `.env.example` with a comment; this is the summary.
+
 | variable | meaning | default |
 | --- | --- | --- |
 | `MIRAGE_UPSTREAM` | your app's base URL (required) | — |
@@ -38,13 +48,19 @@ mints decoys and watermarks — keep it, losing it rotates every mark) and
 | `MIRAGE_LLM_BASE` | an OpenAI-compatible endpoint for decoy content + the analyst | unset (deterministic fallback) |
 | `MIRAGE_LLM_MODEL` | model id at that endpoint | unset |
 | `MIRAGE_LLM_KEY` | bearer token, if the endpoint needs one | unset |
+| `MIRAGE_LLM_MAX_TOKENS` | cap on a generation | built-in default |
+| `MIRAGE_LLM_TEMPERATURE` | sampling temperature | endpoint default |
+| `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the false-positive verifier on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
+| `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
 
-A local model (LM Studio, Ollama) needs no key and no network exit. From inside
-the container reach it on the host via `host.docker.internal`, e.g.
-`MIRAGE_LLM_BASE=http://host.docker.internal:1234/v1`.
+The LLM backend is shared: the **edge** uses it to write believable decoy
+content, the **console** uses it for the analyst and the verifier, and the
+console is where operator notifications fire. A local model (LM Studio, Ollama)
+needs no key and no network exit — from inside the container reach it on the host
+via `host.docker.internal`, e.g. `MIRAGE_LLM_BASE=http://host.docker.internal:1234/v1`.
 
-With no LLM configured MIRAGE still runs end to end — decoys and the analyst fall
-back to deterministic output.
+With no LLM configured MIRAGE still runs end to end — decoys, the analyst and the
+verifier fall back to deterministic output.
 
 ## A full Cloudflare zone
 

@@ -47,3 +47,30 @@ floor, independent verification, authorization gateway and approval checks
 must remain outside the agent. Do not mount connector credentials into its
 runtime. This lifecycle PR neither creates executable jobs nor changes existing
 MIRAGE behavior.
+
+## Shared analysis worker pool
+
+The optional internal `AnalysisPool` accepts a single trusted analysis callback.
+By default it allows four workers, 32 additional outstanding jobs and a
+60-second maximum queue age. A bounded reservation covers running and queued
+jobs even though the underlying executor has an unbounded internal queue.
+Submission is nonblocking and reports busy, capacity, stale context or shutdown
+explicitly; duplicate submissions for the same incident are refused, including
+when a replacement context exists while an older job is still running.
+
+At dequeue, the pool checks the current context generation and queue age.
+After analysis it discards results if that immutable context has changed,
+expired or been closed. The returned context identifies the evaluated snapshot,
+but consumers must still check freshness. Failed callbacks are reported without
+raw exception details, and there are no automatic retries. Shutdown refuses
+new submissions, cancels queued work and optionally waits for in-flight calls.
+
+This is a FIFO scheduling primitive, not a fully integrated model client.
+Python threads cannot be forcibly terminated safely, so a running callback
+must have its own bounded I/O and processing deadlines; timing out while waiting
+for a result does not cancel the underlying work. Prioritization, per-incident
+cooldowns, token/request budgets, output-size limits, cancellation-aware model
+transports, stable correlation and live engine wiring remain future work.
+The caller must avoid retaining unlimited result handles. No model/API key is
+configured by or passed to this pool, and no credentials or action tools should
+be exposed through the analysis callback.

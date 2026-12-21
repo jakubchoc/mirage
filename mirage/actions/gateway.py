@@ -38,6 +38,12 @@ class Decision(Enum):
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 
 
+def validate_id(value: str) -> None:
+    """Validate an opaque ID; it must never be treated as a destination."""
+    if type(value) is not str or _ID.fullmatch(value) is None:
+        raise ValueError("connector and resource must be configured IDs")
+
+
 @dataclass(frozen=True)
 class Scope:
     """One exact connector instance, managed resource and operation.
@@ -50,9 +56,8 @@ class Scope:
     operation: Operation
 
     def __post_init__(self) -> None:
-        for value in (self.connector, self.resource):
-            if type(value) is not str or _ID.fullmatch(value) is None:
-                raise ValueError("connector and resource must be configured IDs")
+        validate_id(self.connector)
+        validate_id(self.resource)
         if type(self.operation) is not Operation:
             raise ValueError("unknown defensive operation")
 

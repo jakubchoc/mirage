@@ -134,3 +134,42 @@ findings and actually verified action states; the model must not be allowed to
 assert those states directly. Durable evidence storage, validated model-output
 parsing, prompt construction, token budgeting and live orchestration remain
 future work. The memory can be used without any model backend.
+
+## Bounded model analysis
+
+`AgentAnalyst.analyze` is an optional callback for the shared worker pool.
+It accepts the existing operator-configured `Llm` backend, or works without a
+model through a conservative deterministic fallback. Use one shared
+`AnalysisBudget` for all agent calls to the same backend. Defaults are 30
+calls and 100,000 budget units per 60-second fixed window. A unit here is a
+UTF-8 prompt byte or a requested output token, not a measured model token,
+a rate-limit provider guarantee or a monetary cap. Reservation is atomic and
+failures consume the reservation to prevent unbounded retries. Fixed windows
+can burst across a boundary; restart resets these process-local counters.
+
+The prompt includes only fingerprint numbers, observation counts and scores,
+and aggregated finding/action states. It excludes opaque reference IDs,
+raw requests, headers, payloads, credentials and free-form prior model output.
+Default limits are 8192 UTF-8 prompt bytes and 512 requested output tokens
+(or the configured backend's smaller maximum). Oversized context is refused
+rather than silently truncated. The model may return only a two-field JSON
+recommendation/confidence enum object; duplicate fields, unknown fields,
+malformed or oversized output are rejected. No model result can authorize
+a change or establish that a vulnerability exists.
+
+For this new path only, the default destination policy allows literal
+loopback HTTP/HTTPS addresses (e.g. `127.0.0.1` or `::1`). Remote HTTPS
+requires explicit trusted configuration via `allow_remote=True`; remote
+HTTP, URL userinfo, query strings and fragments are rejected. Docker bridges
+or other non-loopback local networks need an explicitly permitted HTTPS
+endpoint. The bounded transport disables redirects and environment proxies,
+uses a 30-second socket timeout and rejects responses larger than 64 KiB.
+The API key is omitted from ordinary LLM object representations. Credentials
+and egress must still be protected by deployment controls; a socket timeout
+does not guarantee an end-to-end deadline, and a backend may ignore its
+requested token cap. Provider token accounting and hard cost/egress controls
+must be implemented separately.
+
+The existing legacy LLM callers keep their original transport behavior; this
+PR does not claim to secure all of them. No live engine wiring, model credentials,
+provider-specific API validation or external calls are added to the test suite.

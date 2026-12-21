@@ -70,7 +70,7 @@ from .server import DEFAULT_HOST, DEFAULT_PORT, serve
 from .trap import DEFAULT_TRAP_PORT, RECON_SURFACE_PATH, Trap, serve_trap
 from .tripwire import Tripwire
 from .verifier import Verifier, verifier_from_env
-from .watermark import LinkageStore, Watermarker
+from .watermark import LinkageStore, Watermarker, maintain_retention, retention_days_from_env
 
 _AGENTBAIT_DB = Path.home() / ".mirage" / "agentbait.db"
 _AGENTLURE_DB = Path.home() / ".mirage" / "agentlure.db"
@@ -611,11 +611,16 @@ def _agentlure(args: argparse.Namespace) -> None:
 
 
 def _edge(args: argparse.Namespace) -> None:
+    try:
+        retention_days = retention_days_from_env()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     app = learn(read_all(args.learn)) if args.learn else learn([])
     secret = load_or_create()
+    watermark_store = LinkageStore()
     edge = Edge(
         upstream=args.upstream,
-        watermarker=Watermarker(app, secret, LinkageStore()),
+        watermarker=Watermarker(app, secret, watermark_store),
         agentbait=AgentBait(secret, LinkageStore(_AGENTBAIT_DB)),
         on_request=_request_logger(args.log) if args.log else None,
     )
@@ -624,7 +629,8 @@ def _edge(args: argparse.Namespace) -> None:
     if args.log:
         print(f"logging requests to {args.log} — `python -m mirage scan {args.log}` shows the fingerprint")
     try:
-        serve_edge(edge, host=args.host, port=args.port)
+        with maintain_retention(watermark_store, retention_days):
+            serve_edge(edge, host=args.host, port=args.port)
     except KeyboardInterrupt:
         pass
 

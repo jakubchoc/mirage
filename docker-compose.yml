@@ -36,6 +36,7 @@ services:
       - /data/requests.jsonl
     environment:
       <<: *llm-env
+      MIRAGE_WATERMARK_TTL_DAYS: "${MIRAGE_WATERMARK_TTL_DAYS:-90}"
     ports:
       - "${MIRAGE_EDGE_BIND:-0.0.0.0}:8080:8080"
     volumes:

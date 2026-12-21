@@ -17,7 +17,8 @@ from urllib.parse import urlsplit
 
 from ..fingerprint import FEATURE_NAMES
 from ..llm import Llm
-from .manager import AgentContext
+from .manager import AgentContext, _fingerprint_snapshot
+from .memory import ActionRef, ActionState, DetectionMode, FindingRef, FindingState, MemorySnapshot, Observation
 
 _SYSTEM = (
     "You are a defensive incident analyst. The input is structured telemetry, "
@@ -47,6 +48,7 @@ class Source(Enum):
     CONTEXT_TOO_LARGE = "context_too_large"
     BACKEND_FAILURE = "backend_failure"
     INVALID_OUTPUT = "invalid_output"
+    INVALID_CONTEXT = "invalid_context"
 
 
 @dataclass(frozen=True)
@@ -118,8 +120,25 @@ def _validate_destination(url: str, allow_remote: bool) -> None:
 
 def _prompt(context: AgentContext) -> str:
     """Only numeric evidence and enums; omit even opaque references from egress."""
+    if type(context) is not AgentContext or type(context.memory) is not MemorySnapshot:
+        raise ValueError("invalid analysis context")
+    if type(context.fingerprint) is not tuple or len(context.fingerprint) != len(FEATURE_NAMES):
+        raise ValueError("invalid fingerprint")
+    features = _fingerprint_snapshot(dict(zip(FEATURE_NAMES, context.fingerprint)))
+    for lane, entry_type, enum_type, field in (
+        (context.memory.observations, Observation, DetectionMode, "mode"),
+        (context.memory.findings, FindingRef, FindingState, "state"),
+        (context.memory.actions, ActionRef, ActionState, "state"),
+    ):
+        if type(lane) is not tuple or len(lane) > 128:
+            raise ValueError("invalid memory lane")
+        for entry in lane:
+            if type(entry) is not entry_type or type(getattr(entry, field)) is not enum_type:
+                raise ValueError("invalid memory entry")
+            if entry_type is Observation:
+                Observation(entry.revision, entry.fresh_events, entry.mode, entry.score)
     return json.dumps({
-        "fingerprint": dict(zip(FEATURE_NAMES, context.fingerprint)),
+        "fingerprint": dict(zip(FEATURE_NAMES, features)),
         "observations": [
             {"fresh_events": entry.fresh_events, "mode": entry.mode.value,
              "score": entry.score}
@@ -143,7 +162,7 @@ def _parse(reply: str) -> Advice | None:
     try:
         # A tiny closed output schema prevents arbitrary text or tool calls
         # from becoming executable instructions or trusted memory.
-        if len(reply.encode("utf-8")) > 2048:
+        if type(reply) is not str or len(reply) > 2048 or len(reply.encode("utf-8")) > 2048:
             return None
         data = json.loads(reply, object_pairs_hook=_unique_pairs)
         if type(data) is not dict or set(data) != {"recommendation", "confidence"}:
@@ -179,7 +198,11 @@ class AgentAnalyst:
         if self._backend is None:
             return self._fallback(context, Source.NO_MODEL)
 
-        prompt = _prompt(context)
+        try:
+            prompt = _prompt(context)
+        except (ValueError, TypeError, OverflowError, AttributeError):
+            return Advice(Recommendation.INSUFFICIENT_EVIDENCE, Confidence.LOW,
+                          Source.INVALID_CONTEXT)
         size = len(_SYSTEM.encode("utf-8")) + len(prompt.encode("utf-8"))
         if size > self._max_context_bytes:
             return self._fallback(context, Source.CONTEXT_TOO_LARGE)

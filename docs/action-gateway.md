@@ -64,3 +64,32 @@ network access to explicitly configured resources. No agent may install a
 connector, change a grant, choose an arbitrary destination or obtain credentials.
 The gateway and registry alone cannot guarantee credential security: these
 requirements must be enforced and tested in each real adapter before use.
+
+## Private credential files (optional adapter-side provider)
+
+`FileCredentials` is an initial read-only provider for trusted adapters on
+POSIX. It takes an absolute operator-configured private directory and a mapping
+from exact scopes to opaque file IDs. The directory and regular credential
+files must be owned by the connector process's effective user, with no group
+or other permission bits. Symlinks at the directory or file entry, multiply
+linked files, non-regular files, oversized files and missing bindings are
+rejected. The operator must also secure the directory's ancestors. Shared file
+IDs across connector instances are rejected. The provider does not read
+environment variables or scan for secrets.
+
+Provision files outside the repository and outside logs, with owner-only
+permissions before writing the credential. For rotation, atomically replace
+the file with another private file; removal prevents subsequent loads. Remote
+revocation is a separate operator/issuer action. File contents are read as
+bytes without trimming, and failure messages omit file paths and contents.
+No cached secret is retained by the provider. Default Docker secret mounts or
+Windows ACLs are not assumed to satisfy these checks: use a compatible private
+mount on POSIX or a future platform-specific provider.
+
+Do not expose the provider to the AI or UI. A redacted wrapper reduces accidental
+string-formatting disclosure but is not encryption or a sandbox: trusted
+transport code can extract bytes and arbitrary in-process code can access them.
+Do not enable real connectors without separate least-privilege process/service
+isolation, controlled egress, live authorization checks, and redaction of
+transport diagnostics. This PR does not provision secrets, implement a vault,
+change the existing per-install watermark key, or enable any live connector.

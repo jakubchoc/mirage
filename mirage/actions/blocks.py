@@ -41,6 +41,11 @@ class BlockStore:
             self._blocks[resource] = block
             return block
 
+    def snapshot(self):
+        with self._lock:
+            self._expire(self._clock())
+            return frozenset(self._blocks)
+
     def get(self, resource):
         validate_id(resource)
         with self._lock:

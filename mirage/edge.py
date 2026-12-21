@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .agentbait import AgentBait, AgentSignal
 from .actions.gateway import validate_id
+from .actions.blocks import BlockStore
 from .agents.capture import ResponseCapture, ResponseOrigin
 from .detector import classify
 from .fingerprint import Request
@@ -92,12 +93,32 @@ class Edge:
     capture_resource: str | None = None
     response_capture: ResponseCapture | None = field(init=False, default=None, repr=False)
 
+    block_store: BlockStore | None = field(default=None, repr=False)
+    block_routes: tuple[tuple[str, str], ...] = ()
+    _block_routes: dict[str, str] = field(init=False, default_factory=dict, repr=False)
+
     def __post_init__(self) -> None:
+        if type(self.block_routes) is not tuple or len(self.block_routes) > 1024:
+            raise ValueError("invalid block routes")
+        if self.block_routes and type(self.block_store) is not BlockStore:
+            raise ValueError("block store required")
+        for path, resource in self.block_routes:
+            if (type(path) is not str or not path.startswith("/") or path.startswith("//")
+                    or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-" for ch in path)
+                    or path in self._block_routes):
+                raise ValueError("invalid exact block route")
+            validate_id(resource)
+            self._block_routes[path] = resource
         if self.capture_resource is not None:
             validate_id(self.capture_resource)
             self.response_capture = ResponseCapture()
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
+        resource = self._block_routes.get(request["path"])
+        if resource is not None and self.block_store.get(resource) is not None:
+            self._log(request, method, 503)
+            return Proxied(503, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
+                           b"service temporarily unavailable")
         session = _session_key(request)
         caught = self._inspect(request, session)
         if caught is not None:

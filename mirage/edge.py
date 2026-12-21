@@ -96,7 +96,8 @@ class Edge:
             return caught
         response = self._forward(method, request, headers, body)
         self._remember(session, request, response.status)
-        response = self._maybe_inject(response, session)
+        if method.upper() != "HEAD":
+            response = self._maybe_inject(response, session)
         self._log(request, method, response.status)
         return response
 
@@ -144,7 +145,8 @@ class Edge:
             return Proxied(502, [("Content-Type", "text/plain; charset=utf-8")], b"bad gateway")
 
     def _maybe_inject(self, response: Proxied, session: str) -> Proxied:
-        if response.status >= 400 or not self._bait(session):
+        if (response.status < 200 or response.status in (204, 205, 304)
+                or response.status >= 400 or not self._bait(session)):
             return response
         content_type = _header(response.headers, "content-type").lower()
         if "text/html" in content_type:
@@ -244,11 +246,15 @@ def _make_handler(edge: Edge) -> type[BaseHTTPRequestHandler]:
             response = edge.handle(self._request(body), method, dict(self.headers.items()), body)
             if response.delay_seconds:
                 time.sleep(response.delay_seconds)
-            payload = b"" if method == "HEAD" else response.body
+            bodyless = method == "HEAD" or response.status < 200 or response.status in (204, 205, 304)
+            payload = b"" if bodyless else response.body
             self.send_response(response.status)
             for name, value in response.headers:
                 self.send_header(name, value)
-            self.send_header("Content-Length", str(len(response.body)))
+            if response.status == 205:
+                self.send_header("Content-Length", "0")
+            elif not bodyless:
+                self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             if payload:
                 self.wfile.write(payload)

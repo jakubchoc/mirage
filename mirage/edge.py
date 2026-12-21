@@ -172,9 +172,9 @@ class Edge:
             return body
         blob = ("\n" + "\n".join(additions) + "\n").encode("utf-8")
         # HTML tag names are case-insensitive; tolerate whitespace before > too.
-        return re.sub(br"</body\\s*>", lambda match: blob + match.group(0),
+        return re.sub(br"</body\s*>", lambda match: blob + match.group(0),
                       body, count=1, flags=re.IGNORECASE) if re.search(
-                          br"</body\\s*>", body, flags=re.IGNORECASE
+                          br"</body\s*>", body, flags=re.IGNORECASE
                       ) else body + blob
 
     def _inject_json(self, body: bytes, session: str) -> bytes:

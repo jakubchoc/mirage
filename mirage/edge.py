@@ -20,6 +20,7 @@ of the request path.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -170,10 +171,11 @@ class Edge:
         if not additions:
             return body
         blob = ("\n" + "\n".join(additions) + "\n").encode("utf-8")
-        closing = b"</body>"
-        if closing in body:
-            return body.replace(closing, blob + closing, 1)
-        return body + blob
+        # HTML tag names are case-insensitive; tolerate whitespace before > too.
+        return re.sub(br"</body\\s*>", lambda match: blob + match.group(0),
+                      body, count=1, flags=re.IGNORECASE) if re.search(
+                          br"</body\\s*>", body, flags=re.IGNORECASE
+                      ) else body + blob
 
     def _inject_json(self, body: bytes, session: str) -> bytes:
         if self.watermarker is None:

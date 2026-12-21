@@ -15,7 +15,7 @@ import math
 import re
 import statistics
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 SENSITIVE_PATH = re.compile(
     r"admin|login|\.git|\.env|backup|wp-|phpmyadmin|secret|config|api|hidden|server-status"
@@ -69,6 +69,7 @@ class Request:
     status: int
     timestamp: float
     src: str = ""        # client address, carried for display/grouping only — never read by any feature below (the fingerprint stays identity-blind)
+    event_id: int | None = field(default=None, compare=False, repr=False)
 
 
 def extract_features(requests: list[Request]) -> Vector:

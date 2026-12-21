@@ -74,3 +74,34 @@ transports, stable correlation and live engine wiring remain future work.
 The caller must avoid retaining unlimited result handles. No model/API key is
 configured by or passed to this pool, and no credentials or action tools should
 be exposed through the analysis callback.
+
+## Stable candidate correlation
+
+The engine now assigns a monotonically increasing, process-local event ID at
+ingestion, replacing any similarly named field from the log. This metadata is
+carried through segmentation without changing the behavioral feature vector or
+the existing actor display labels.
+
+The opt-in `Engine.correlated_detections()` method returns opaque incident IDs,
+the number of newly ingested events per candidate, and retired IDs. It
+reconciles consecutive rolling-window partitions by actual shared event IDs.
+An unchanged event set (even one event) keeps its ID. A changed set requires
+one-to-one overlap, at least two common events and at least half of each set
+in common. A split, merge, disappearance or weak overlap retires the old
+context rather than inheriting ambiguous history. The overlap thresholds are
+conservative initial heuristics, not empirically validated identity guarantees.
+
+Repeated reads of the same snapshot do not count as fresh activity, and
+out-of-order or overlapping partitions are rejected. Only the previous
+partition is held, bounded by the engine window size; request content is not
+retained by the tracker. Use a single orchestration consumer for this method:
+fresh-event and retirement notifications are incremental, not a durable queue
+or UI refresh API. The existing detection/response path is unchanged.
+
+This tracks continuity of observed candidate clusters, not attackers across
+arbitrary new sessions or changes of IP. If the underlying segmentation
+misgroups two unseen actors, shared events cannot repair that mistake.
+Replaying a log or restarting an engine creates new local event IDs; historical
+replay must be distinguished from actual new traffic before scheduling online
+analysis. Cross-process continuity, event deduplication at the ingestion source,
+stable archival IDs and wiring to AgentManager remain future work.

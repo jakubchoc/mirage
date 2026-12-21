@@ -8,7 +8,10 @@ from pathlib import Path
 
 from mirage.agentbait import AgentBait
 from mirage.appmodel import learn
-from mirage.edge import Edge, Proxied, _MAX_SESSIONS, _SESSION_HISTORY, _header
+from mirage.edge import (
+    Edge, Proxied, _MAX_SESSIONS, _SESSION_HISTORY, _connection_header_names, _header,
+    _keep_response_headers,
+)
 from mirage.watermark import LinkageStore, Watermarker
 
 SECRET = b"\x01" * 32
@@ -64,6 +67,34 @@ class SessionMemoryTests(EdgeCase):
 
         self.assertEqual(len(edge._seen["visitor"]), _SESSION_HISTORY)
         self.assertEqual(edge._seen["visitor"][0].path, "/5")
+
+
+class ProxyHeaderTests(unittest.TestCase):
+    def test_response_removes_headers_nominated_by_connection(self):
+        headers = [
+            ("Content-Type", "text/plain"),
+            ("Connection", "X-Internal, keep-alive"),
+            ("X-Internal", "must-not-cross-proxy"),
+            ("X-Other", "preserved"),
+            ("Keep-Alive", "timeout=5"),
+        ]
+
+        self.assertEqual(
+            _keep_response_headers(headers),
+            [("Content-Type", "text/plain"), ("X-Other", "preserved")],
+        )
+
+    def test_connection_tokens_are_case_insensitive_and_comma_separated(self):
+        headers = [
+            ("cOnNeCtIoN", " X-First , x-SECOND ,, "),
+            ("X-First", "one"),
+            ("X-Second", "two"),
+        ]
+
+        self.assertEqual(
+            _connection_header_names(headers),
+            {"x-first", "x-second"},
+        )
 
 class InjectionTests(EdgeCase):
     def test_html_gets_beacon_and_mark_served_no_store(self):

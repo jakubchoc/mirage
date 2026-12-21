@@ -52,12 +52,13 @@ _NEUTRAL_BODY = b'{"status":"ok"}'
 # Headers that must not be copied verbatim between the two connections, plus the
 # ones urllib and we recompute ourselves.
 _DROP_REQUEST_HEADERS = frozenset(
-    {"host", "content-length", "connection", "keep-alive", "transfer-encoding",
-     "te", "trailer", "upgrade", "proxy-authenticate", "proxy-authorization", "accept-encoding"}
+    {"host", "content-length", "connection", "keep-alive", "proxy-connection",
+     "transfer-encoding", "te", "trailer", "upgrade", "proxy-authenticate",
+     "proxy-authorization", "accept-encoding"}
 )
 _DROP_RESPONSE_HEADERS = frozenset(
     {"content-length", "content-encoding", "connection", "keep-alive",
-     "transfer-encoding", "te", "trailer", "upgrade"}
+     "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade"}
 )
 
 
@@ -138,8 +139,10 @@ class Edge:
         url = self.upstream.rstrip("/") + request["path"]
         if request.get("query"):
             url += "?" + request["query"]
+        connection_headers = _connection_header_names(headers.items())
         forwarded = {name: value for name, value in headers.items()
-                     if name.lower() not in _DROP_REQUEST_HEADERS}
+                     if name.lower() not in _DROP_REQUEST_HEADERS
+                     and name.lower() not in connection_headers}
         forwarded["Accept-Encoding"] = "identity"  # we rewrite the body, so never let it arrive compressed
         proxy_request = urllib.request.Request(url, data=body or None, method=method, headers=forwarded)
         try:
@@ -224,8 +227,23 @@ def _header(headers: list[tuple[str, str]], name: str) -> str:
     return next((value for key, value in headers if key.lower() == name.lower()), "")
 
 
+def _connection_header_names(headers) -> set[str]:
+    """Return header names nominated as hop-by-hop by a Connection header."""
+    names = set()
+    for name, value in headers:
+        if name.lower() == "connection":
+            names.update(token.strip().lower() for token in value.split(",") if token.strip())
+    return names
+
+
 def _keep_response_headers(headers) -> list[tuple[str, str]]:
-    return [(name, value) for name, value in headers if name.lower() not in _DROP_RESPONSE_HEADERS]
+    headers = list(headers)
+    connection_headers = _connection_header_names(headers)
+    return [
+        (name, value) for name, value in headers
+        if name.lower() not in _DROP_RESPONSE_HEADERS
+        and name.lower() not in connection_headers
+    ]
 
 
 def serve_edge(edge: Edge, host: str = DEFAULT_EDGE_HOST, port: int = DEFAULT_EDGE_PORT) -> None:

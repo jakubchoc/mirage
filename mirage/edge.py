@@ -20,6 +20,7 @@ of the request path.
 from __future__ import annotations
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -86,6 +87,8 @@ class Edge:
     links: list[Link] = field(default_factory=list)
     agent_signals: list[AgentSignal] = field(default_factory=list)
     _seen: dict[str, list[Request]] = field(default_factory=dict)
+    _seen_lock: threading.Lock = field(default_factory=threading.Lock, init=False,
+                                       repr=False, compare=False)
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         session = _session_key(request)
@@ -102,17 +105,20 @@ class Edge:
 
     def _remember(self, session: str, request: dict, status: int) -> None:
         full_path = request["path"] + (f"?{request['query']}" if request.get("query") else "")
-        history = self._seen.setdefault(session, [])
-        history.append(Request(full_path, status, request.get("ts", 0.0)))
-        if len(history) > _SESSION_HISTORY:
-            del history[:-_SESSION_HISTORY]
+        with self._seen_lock:
+            history = self._seen.setdefault(session, [])
+            history.append(Request(full_path, status, request.get("ts", 0.0)))
+            if len(history) > _SESSION_HISTORY:
+                del history[:-_SESSION_HISTORY]
 
     def _bait(self, session: str) -> bool:
         if self.should_bait is not None:
             return self.should_bait(session)
         if not self.bait_when_hostile:
             return True
-        return classify(self._seen.get(session, [])).is_attacker
+        with self._seen_lock:
+            history = list(self._seen.get(session, []))
+        return classify(history).is_attacker
 
     def _inspect(self, request: dict, session: str) -> Proxied | None:
         if self.agentbait is not None:

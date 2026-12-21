@@ -106,7 +106,7 @@ class ModelTest(unittest.TestCase):
         ]
         analyst = AgentAnalyst(self.backend, AnalysisBudget())
         for reply in invalid:
-            with self.subTest(reply=reply[:60]), patch.object(Llm, "complete_bounded", return_value=reply):
+            with self.subTest(reply=repr(reply)[:60]), patch.object(Llm, "complete_bounded", return_value=reply):
                 self.assertEqual(analyst.analyze(self.context).source, Source.INVALID_OUTPUT)
 
 

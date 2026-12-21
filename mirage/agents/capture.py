@@ -42,9 +42,13 @@ class ResponseCapture:
         self._lock = threading.Lock()
 
     def _expire(self, now):
-        for key in tuple(self._records):
-            if now - self._records[key].recorded_at >= self._ttl:
-                del self._records[key]
+        # Insertions occur under the lock in monotonic timestamp order.
+        # Only the expired prefix needs inspection on the request path.
+        while self._records:
+            key = next(iter(self._records))
+            if now - self._records[key].recorded_at < self._ttl:
+                break
+            del self._records[key]
 
     def record(self, resource: str, origin: ResponseOrigin, status: int) -> Capture | None:
         validate_id(resource)
@@ -73,3 +77,9 @@ class ResponseCapture:
                     or capture.origin is not ResponseOrigin.UPSTREAM):
                 return None
             return capture
+
+    def snapshot(self) -> tuple[Capture, ...]:
+        """Fresh metadata for trusted in-process consumers, not a public API."""
+        with self._lock:
+            self._expire(self._clock())
+            return tuple(self._records.values())

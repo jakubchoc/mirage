@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .agentbait import AgentBait, AgentSignal
+from .actions.gateway import validate_id
+from .agents.capture import ResponseCapture, ResponseOrigin
 from .detector import classify
 from .fingerprint import Request
 from .response import TARPIT_SECONDS
@@ -63,6 +65,7 @@ class Proxied:
     headers: list[tuple[str, str]]
     body: bytes
     delay_seconds: float = 0.0
+    origin: ResponseOrigin | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass
@@ -86,6 +89,13 @@ class Edge:
     links: list[Link] = field(default_factory=list)
     agent_signals: list[AgentSignal] = field(default_factory=list)
     _seen: dict[str, list[Request]] = field(default_factory=dict)
+    capture_resource: str | None = None
+    response_capture: ResponseCapture | None = field(init=False, default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.capture_resource is not None:
+            validate_id(self.capture_resource)
+            self.response_capture = ResponseCapture()
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         session = _session_key(request)
@@ -93,12 +103,37 @@ class Edge:
         if caught is not None:
             self._remember(session, request, caught.status)
             self._log(request, method, caught.status)
+            self._capture(caught)
             return caught
         response = self._forward(method, request, headers, body)
         self._remember(session, request, response.status)
         response = self._maybe_inject(response, session)
         self._log(request, method, response.status)
+        self._capture(response)
         return response
+
+    def _capture(self, response: Proxied) -> None:
+        # Metadata only, best effort; never expose references to clients or
+        # run a verifier/LLM here. This is before delivery, not proof of receipt.
+        if self.response_capture is None or response.origin is None:
+            return
+        try:
+            self.response_capture.record(self.capture_resource, response.origin, response.status)
+        except Exception:
+            # Capture must not alter HTTP behavior or expose diagnostics.
+            pass
+
+    def _forward_origin(self, response, requested_url: str) -> ResponseOrigin | None:
+        if self.response_capture is None:
+            return None
+        try:
+            # Do not attribute a different effective URL (e.g. redirect) to
+            # this configured resource. Not authentication of upstream content.
+            if response.geturl() == requested_url:
+                return ResponseOrigin.UPSTREAM
+        except Exception:
+            pass
+        return None
 
     def _remember(self, session: str, request: dict, status: int) -> None:
         full_path = request["path"] + (f"?{request['query']}" if request.get("query") else "")
@@ -137,11 +172,14 @@ class Edge:
         proxy_request = urllib.request.Request(url, data=body or None, method=method, headers=forwarded)
         try:
             with urllib.request.urlopen(proxy_request, timeout=_UPSTREAM_TIMEOUT) as response:
-                return Proxied(response.status, _keep_response_headers(response.getheaders()), response.read())
+                return Proxied(response.status, _keep_response_headers(response.getheaders()), response.read(),
+                               origin=self._forward_origin(response, proxy_request.full_url))
         except urllib.error.HTTPError as error:
-            return Proxied(error.code, _keep_response_headers(error.headers.items()), error.read())
+            return Proxied(error.code, _keep_response_headers(error.headers.items()), error.read(),
+                           origin=self._forward_origin(error, proxy_request.full_url))
         except (urllib.error.URLError, TimeoutError, OSError):
-            return Proxied(502, [("Content-Type", "text/plain; charset=utf-8")], b"bad gateway")
+            return Proxied(502, [("Content-Type", "text/plain; charset=utf-8")], b"bad gateway",
+                           origin=ResponseOrigin.PROXY_ERROR)
 
     def _maybe_inject(self, response: Proxied, session: str) -> Proxied:
         if response.status >= 400 or not self._bait(session):
@@ -157,7 +195,7 @@ class Edge:
             return response
         headers = [(name, value) for name, value in response.headers if name.lower() != "cache-control"]
         headers.append(("Cache-Control", "no-store"))
-        return Proxied(response.status, headers, body)
+        return Proxied(response.status, headers, body, origin=ResponseOrigin.DECOY)
 
     def _inject_html(self, body: bytes, session: str) -> bytes:
         additions = []
@@ -190,7 +228,8 @@ class Edge:
         return json.dumps(document).encode("utf-8")
 
     def _bland(self) -> Proxied:
-        return Proxied(200, [("Content-Type", "application/json")], _NEUTRAL_BODY, self.tarpit_seconds)
+        return Proxied(200, [("Content-Type", "application/json")], _NEUTRAL_BODY, self.tarpit_seconds,
+                       origin=ResponseOrigin.DECOY)
 
     def _log(self, request: dict, method: str, status: int) -> None:
         if self.on_request is None:

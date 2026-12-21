@@ -43,6 +43,20 @@ class InjectionTests(EdgeCase):
         self.assertIn(b"internal api:", out.body)
         self.assertEqual(_header(out.headers, "cache-control"), "no-store")
 
+    def test_bodyless_statuses_are_not_injected(self):
+        edge = self.make_edge(bait_all=True)
+        for status in (101, 204, 205, 304):
+            with self.subTest(status=status):
+                original = Proxied(status, [("Content-Type", "text/html")], b"")
+                self.assertIs(edge._maybe_inject(original, "sessionA"), original)
+
+    def test_head_response_is_not_injected(self):
+        edge = self.make_edge(bait_all=True)
+        original = Proxied(200, [("Content-Type", "text/html")], b"")
+        edge._forward = lambda *args: original
+        out = edge.handle({"path": "/", "ip": "sessionA"}, "HEAD", {}, b"")
+        self.assertIs(out, original)
+
     def test_injected_beacon_is_followable(self):
         edge = self.make_edge(bait_all=True)
         out = edge._maybe_inject(_html(b"<body></body>"), "sessionA")

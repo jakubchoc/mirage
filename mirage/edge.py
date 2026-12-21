@@ -114,7 +114,18 @@ class Edge:
             self.response_capture = ResponseCapture()
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
-        resource = self._block_routes.get(request["path"])
+        path = request["path"]
+        # While an exact-route protection is active, reject ambiguous path
+        # syntax rather than guessing how the upstream router normalizes it.
+        if self._block_routes and any(
+                self.block_store.get(resource) is not None
+                for resource in self._block_routes.values()):
+            if (not path.startswith("/") or "//" in path
+                    or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-" for ch in path)):
+                self._log(request, method, 503)
+                return Proxied(503, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
+                               b"service temporarily unavailable")
+        resource = self._block_routes.get(path)
         if resource is not None and self.block_store.get(resource) is not None:
             self._log(request, method, 503)
             return Proxied(503, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],

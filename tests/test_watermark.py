@@ -34,6 +34,18 @@ class WatermarkTest(unittest.TestCase):
         self.store.close()
         self._dir.cleanup()
 
+    def test_prune_removes_only_expired_marks(self):
+        self.store.record("old", "A", "api_param", 10.0)
+        self.store.record("boundary", "B", "api_param", 20.0)
+        self.store.record("refreshed", "C", "api_param", 5.0)
+        self.store.record("refreshed", "C", "api_param", 30.0)
+
+        self.assertEqual(self.store.prune(before=20.0), 1)
+        self.assertIsNone(self.store.origin("old"))
+        self.assertIsNotNone(self.store.origin("boundary"))
+        self.assertIsNotNone(self.store.origin("refreshed"))
+        self.assertEqual(self.store.prune(before=20.0), 0)
+
     def test_surface_is_deterministic_per_session(self):
         self.assertEqual(self.marker.surface_for("A").tokens(),
                          self.marker.surface_for("A").tokens())

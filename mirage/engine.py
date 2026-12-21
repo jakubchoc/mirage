@@ -19,6 +19,7 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 
+from .agents.correlation import Assignment, IncidentTracker
 from .cluster import cluster
 from .detector import Verdict, classify
 from .fingerprint import Request, extract_features
@@ -55,6 +56,19 @@ class Detection:
         return f"{sources[0]} +{len(sources) - 1}"
 
 
+@dataclass(frozen=True)
+class CorrelatedDetection:
+    detection: Detection
+    assignment: Assignment
+
+
+@dataclass(frozen=True)
+class CorrelatedDetections:
+    revision: int
+    detections: tuple[CorrelatedDetection, ...]
+    retired: tuple[str, ...]
+
+
 def detect(records: list[Record], group_by: str | None = None) -> list[list[Request]]:
     """Recover candidate actor sessions from a flat window of requests.
 
@@ -87,6 +101,9 @@ class Engine:
                  group_by: str | None = None):
         self._records: deque[Record] = deque(maxlen=window)
         self._lock = threading.Lock()
+        self._revision = 0
+        self._correlation_lock = threading.Lock()
+        self._tracker = IncidentTracker(max_events=max(1, window))
         self._memory = memory
         self._responder = responder
         self._tripwire = tripwire
@@ -94,7 +111,9 @@ class Engine:
 
     def add(self, record: Record) -> None:
         with self._lock:
-            self._records.append(record)
+            self._revision += 1
+            # Copy so the caller cannot overwrite the server-issued event ID.
+            self._records.append({**record, "_mirage_event_id": self._revision})
             if self._tripwire is not None:
                 self._tripwire.inspect(record)
 
@@ -105,6 +124,30 @@ class Engine:
     def detections(self) -> list[Detection]:
         with self._lock:
             window = list(self._records)
+        return self._detect_window(window)
+
+    def correlated_detections(self) -> CorrelatedDetections:
+        """Opt-in stable candidate IDs without changing existing response routing.
+
+        Serialize snapshot/reconciliation calls so a slower earlier snapshot
+        cannot overwrite the tracker after a newer one. Ingestion keeps running.
+        """
+        with self._correlation_lock:
+            with self._lock:
+                window = list(self._records)
+                revision = self._revision
+            detections = self._detect_window(window)
+            events = [tuple(request.event_id for request in detection.requests)
+                      for detection in detections]
+            batch = self._tracker.correlate(revision, events)
+            return CorrelatedDetections(
+                revision,
+                tuple(CorrelatedDetection(detection, assignment)
+                      for detection, assignment in zip(detections, batch.assignments)),
+                batch.retired,
+            )
+
+    def _detect_window(self, window: list[Record]) -> list[Detection]:
         sessions = detect(window, self._group_by)
         ordered = sorted(sessions, key=_first_timestamp)
         detections = [

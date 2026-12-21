@@ -4,6 +4,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from mirage.agentbait import AgentBait
@@ -185,6 +186,17 @@ class InjectionTests(EdgeCase):
 class BaitGateTests(EdgeCase):
     def _remember(self, edge: Edge, session: str, path: str, status: int, ts: float) -> None:
         edge._remember(session, {"path": path, "query": "", "ts": ts}, status)
+
+    def test_concurrent_history_updates_remain_bounded(self):
+        edge = self.make_edge()
+
+        def record(i):
+            self._remember(edge, "shared", "/about", 200, float(i))
+            edge._bait("shared")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(record, range(400)))
+        self.assertEqual(len(edge._seen["shared"]), 200)
 
     def test_benign_session_is_not_baited(self):
         edge = self.make_edge()

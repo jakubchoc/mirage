@@ -88,6 +88,8 @@ def main() -> None:
                        help="max requests kept in the rolling window")
     watch.add_argument("--no-replay", action="store_true",
                        help="only watch new lines, do not replay existing log")
+    watch.add_argument("--adaptive-agents", action="store_true",
+                       help="enable background advisory incident agents (no actions)")
     _add_source_options(watch)
 
     scan = commands.add_parser("scan", help="classify a finished log once")
@@ -224,6 +226,19 @@ def _watch(args: argparse.Namespace) -> None:
     verifier = Verifier(verifier_from_env())
     notifier = notifier_from_env()
     threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
+    coordinator = None
+    stop_agents = threading.Event()
+    if args.adaptive_agents:
+        from .agents.coordinator import Coordinator
+        from .agents.model import AgentAnalyst, AnalysisBudget
+        # Local-only model transport by default; remote backends are not reused.
+        try:
+            agent_analyst = AgentAnalyst(llm, AnalysisBudget())
+        except ValueError:
+            agent_analyst = AgentAnalyst(None, AnalysisBudget())
+        coordinator = Coordinator(engine, agent_analyst)
+        threading.Thread(target=_adaptive_loop, args=(coordinator, stop_agents),
+                         daemon=True).start()
     print(f"MIRAGE watching {args.logfile} — console at http://{args.host}:{args.port}")
     print(f"notifications → {notifier.targets}")
     print(f"brain: {autonomy.value}" + (" — the analyst's call drives the response" if autonomy is Autonomy.AUTONOMOUS else " — the analyst advises, the rule acts"))
@@ -234,6 +249,20 @@ def _watch(args: argparse.Namespace) -> None:
               llm=llm, verifier=verifier, approvals=approvals)
     except KeyboardInterrupt:
         pass
+    finally:
+        stop_agents.set()
+        if coordinator is not None:
+            coordinator.close()
+
+
+def _adaptive_loop(coordinator, stop):
+    while not stop.is_set():
+        try:
+            coordinator.tick()
+        except Exception:
+            # Never log raw traffic or backend exceptions.
+            print("Adaptive agent tick failed", file=sys.stderr)
+        stop.wait(5)
 
 
 def _scan(args: argparse.Namespace) -> None:

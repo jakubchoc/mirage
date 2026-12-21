@@ -4,12 +4,19 @@ The proof the design turns on (docs/watermarking.md): a mark minted for recon
 session A, reused by a different session B, links B to A — while the same session
 reusing its own mark, or benign traffic carrying no mark, never links.
 """
+import os
+import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from mirage.appmodel import learn
-from mirage.watermark import LinkageStore, Watermarker
+from mirage.watermark import (
+    LinkageStore, Watermarker, _retention_loop, maintain_retention,
+    retention_days_from_env,
+)
 
 SECRET = b"\x01" * 32
 OTHER_SECRET = b"\x02" * 32
@@ -77,6 +84,57 @@ class WatermarkTest(unittest.TestCase):
         other = Watermarker(app_model(), OTHER_SECRET, self.store)
         self.assertTrue(self.marker.surface_for("A").tokens().isdisjoint(
                         other.surface_for("A").tokens()))
+
+
+class RetentionTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = LinkageStore(Path(directory.name) / "watermarks.db")
+        self.addCleanup(self.store.close)
+
+    def test_retention_configuration(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(retention_days_from_env(), 90)
+            for raw, expected in (("30", 30), ("0", 0)):
+                os.environ["MIRAGE_WATERMARK_TTL_DAYS"] = raw
+                self.assertEqual(retention_days_from_env(), expected)
+            for raw in ("-1", "abc", "1.5", ""):
+                os.environ["MIRAGE_WATERMARK_TTL_DAYS"] = raw
+                with self.assertRaisesRegex(ValueError, "MIRAGE_WATERMARK_TTL_DAYS"):
+                    retention_days_from_env()
+
+    def test_startup_prunes_and_exit_stops_worker(self):
+        self.store.record("old", "A", "api_param", 1.0)
+        self.store.record("boundary", "B", "api_param", 10.0)
+        with patch("mirage.watermark.time.time", return_value=86410.0):
+            with maintain_retention(self.store, days=1):
+                self.assertIsNone(self.store.origin("old"))
+                self.assertIsNotNone(self.store.origin("boundary"))
+                worker = next(t for t in threading.enumerate()
+                              if t.name == "watermark-retention")
+        self.assertFalse(worker.is_alive())
+
+    def test_disabled_retention_keeps_old_marks(self):
+        self.store.record("old", "A", "api_param", 1.0)
+        with patch("mirage.watermark.threading.Thread") as thread:
+            with maintain_retention(self.store, days=0):
+                self.assertIsNotNone(self.store.origin("old"))
+            thread.assert_not_called()
+
+    def test_hourly_cleanup_retries_after_database_error(self):
+        stop = Mock()
+        stop.wait.side_effect = [False, False, True]
+        store = Mock(spec=LinkageStore)
+        store.prune.side_effect = [sqlite3.OperationalError("busy"), 1]
+        with patch("mirage.watermark.time", **{"time.side_effect": [86410.0, 90010.0]}), \
+                self.assertLogs("mirage.watermark", level="ERROR"):
+            _retention_loop(store, days=1, stop=stop)
+        self.assertEqual([c.kwargs["before"] for c in store.prune.call_args_list],
+                         [10.0, 3610.0])
+        self.assertEqual([c.args for c in stop.wait.call_args_list],
+                         [(3600,), (3600,), (3600,)])
+
 
 
 if __name__ == "__main__":

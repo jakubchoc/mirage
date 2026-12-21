@@ -93,3 +93,31 @@ Do not enable real connectors without separate least-privilege process/service
 isolation, controlled egress, live authorization checks, and redaction of
 transport diagnostics. This PR does not provision secrets, implement a vault,
 change the existing per-install watermark key, or enable any live connector.
+
+## Single-use infrastructure approvals
+
+The internal action approval ledger associates an opaque request ID with one
+incident, exact scope, and SHA-256 digest of a complete validated canonical
+action plan. It stores no plan body or credentials. The trusted control plane
+must compute this digest from all effect-bearing parameters and resource
+configuration shown to the operator, and from the exact immutable plan at
+dispatch. A digest supplied by an agent is not a trusted approval binding.
+
+A request is pending until explicitly approved by the operator path. It expires
+after five minutes by default (maximum one hour), measured from creation using
+a monotonic clock.
+Repeated pending requests for the same intent do not renew expiry. Decline,
+revocation, expiry and consumption prevent reuse. A lock makes consumption
+single-use within the process, and the gateway must still require approval
+under current policy. A rejected current policy invalidates the approval.
+The ledger is memory-bounded and a restart discards all outstanding approvals;
+distributed or persistent execution is not supported.
+
+This is not authentication or an execution mechanism. Approval IDs are lookup
+keys, not bearer tokens. Only an authenticated, authorized operator endpoint
+(with CSRF protection where applicable) may invoke decisions or revocations;
+the agent must not have access to those methods. That endpoint, action-specific
+plan validation, audit records, incident evidence checks, execution-time policy
+freshness and coordination with the actual dispatcher remain prerequisites.
+The existing deception approval flow is unchanged. No infrastructure action
+is executed or marked mitigated by this ledger.

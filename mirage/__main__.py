@@ -145,6 +145,8 @@ def main() -> None:
     edge_cmd.add_argument("--port", type=int, default=DEFAULT_EDGE_PORT)
     edge_cmd.add_argument("--learn", default=None, help="a prior log to profile the app from (shapes the marks)")
     edge_cmd.add_argument("--log", default=None, help="write observed requests here (feeds scan/watch)")
+    edge_cmd.add_argument("--capture-resource", default=None,
+                          help="opt in to in-memory response metadata using an operator-defined resource ID")
 
     evidence_cmd = commands.add_parser("evidence", help="build a tamper-evident forensic package per flagged actor")
     evidence_cmd.add_argument("logfile")
@@ -623,6 +625,7 @@ def _edge(args: argparse.Namespace) -> None:
         watermarker=Watermarker(app, secret, watermark_store),
         agentbait=AgentBait(secret, LinkageStore(_AGENTBAIT_DB)),
         on_request=_request_logger(args.log) if args.log else None,
+        capture_resource=args.capture_resource,
     )
     print(f"MIRAGE edge — proxying {args.upstream} on http://{args.host}:{args.port}")
     print("weaving the agent beacon + a watermarked endpoint into baited responses, served no-store.")

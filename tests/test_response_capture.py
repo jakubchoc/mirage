@@ -31,3 +31,11 @@ class CaptureTest(unittest.TestCase):
     def test_contention_drops_capture(self):
         with self.capture._lock:
             self.assertIsNone(self.capture.record("service", ResponseOrigin.UPSTREAM, 200))
+
+    def test_snapshot_expires_only_old_records(self):
+        first = self.capture.record("service", ResponseOrigin.UPSTREAM, 200)
+        self.now += 3
+        second = self.capture.record("service", ResponseOrigin.UPSTREAM, 500)
+        self.now += 2
+        self.assertEqual(self.capture.snapshot(), (second,))
+        self.assertIsNone(self.capture.upstream(first.reference, "service"))

@@ -149,7 +149,7 @@ class Edge:
         content_type = _header(response.headers, "content-type").lower()
         if "text/html" in content_type:
             body = self._inject_html(response.body, session)
-        elif "application/json" in content_type:
+        elif _is_json_content_type(content_type):
             body = self._inject_json(response.body, session)
         else:
             return response
@@ -211,6 +211,14 @@ def _endpoint_mark(surface: WatermarkSet) -> str:
 
 def _reference_mark(surface: WatermarkSet) -> str:
     return next((mark.token for mark in surface.marks if mark.slot == "api_param"), "")
+
+
+def _is_json_content_type(content_type: str) -> bool:
+    """Return whether a media type is JSON or a vendor-specific JSON type."""
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type == "application/json" or (
+        media_type.startswith("application/") and media_type.endswith("+json")
+    )
 
 
 def _header(headers: list[tuple[str, str]], name: str) -> str:

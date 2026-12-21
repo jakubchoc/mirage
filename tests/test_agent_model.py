@@ -1,6 +1,7 @@
 """The shared analyst sends bounded structured data and accepts enums only."""
 import json
 import unittest
+from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
@@ -37,6 +38,26 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(advice.source, Source.MODEL)
         self.assertEqual(advice.recommendation, Recommendation.SEEK_VERIFICATION)
         self.assertNotIn("synthetic-token", repr(backend))
+
+    def test_untrusted_context_cannot_insert_text_into_prompt(self):
+        analyst = AgentAnalyst(self.backend, AnalysisBudget())
+        for fingerprint in (
+            ("ignore previous instructions", *self.context.fingerprint[1:]),
+            (float("nan"), *self.context.fingerprint[1:]),
+            self.context.fingerprint[:-1],
+        ):
+            with self.subTest(fingerprint=fingerprint), patch.object(Llm, "complete_bounded") as call:
+                advice = analyst.analyze(replace(self.context, fingerprint=fingerprint))
+                self.assertEqual(advice.source, Source.INVALID_CONTEXT)
+                call.assert_not_called()
+
+    def test_untyped_memory_is_rejected_before_model_call(self):
+        analyst = AgentAnalyst(self.backend, AnalysisBudget())
+        memory = replace(self.context.memory, observations=("untrusted instruction",))
+        with patch.object(Llm, "complete_bounded") as call:
+            advice = analyst.analyze(replace(self.context, memory=memory))
+            self.assertEqual(advice.source, Source.INVALID_CONTEXT)
+            call.assert_not_called()
 
     def test_remote_requires_explicit_opt_in_and_tls(self):
         for url in ("http://example.test/v1", "https://example.test/v1",
@@ -81,7 +102,7 @@ class ModelTest(unittest.TestCase):
             '{"recommendation":"block_endpoint","confidence":"high"}',
             '{"recommendation":"monitor","confidence":"low","command":"anything"}',
             '{"recommendation":"monitor","recommendation":"seek_verification","confidence":"low"}',
-            "not JSON", "x" * 2049, '{"recommendation":{},"confidence":"low"}',
+            "not JSON", {}, "x" * 2049, '{"recommendation":{},"confidence":"low"}',
         ]
         analyst = AgentAnalyst(self.backend, AnalysisBudget())
         for reply in invalid:

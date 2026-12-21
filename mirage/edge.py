@@ -197,8 +197,9 @@ class Edge:
         if not isinstance(document, dict):
             return body
         reference = _reference_mark(self.watermarker.surface_for(session))
-        if reference and "_ref" not in document:
-            document["_ref"] = reference
+        if not reference or "_ref" in document:
+            return body
+        document["_ref"] = reference
         return json.dumps(document).encode("utf-8")
 
     def _bland(self) -> Proxied:

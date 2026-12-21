@@ -24,7 +24,8 @@ class _FakeLlm:
     def __init__(self, reply: str, model: str = "fake-verifier"):
         self.reply, self.model, self.calls = reply, model, 0
 
-    def complete(self, system: str, user: str) -> str:
+    def complete_bounded(self, system: str, user: str) -> str:
+        self.prompt = user
         self.calls += 1
         return self.reply
 
@@ -61,13 +62,45 @@ class ModelGateTests(unittest.TestCase):
 
     def test_a_confirmed_reply_upholds(self):
         llm = _FakeLlm('{"verdict":"confirmed","benign_explanation":"none","confidence":"medium"}')
-        self.assertTrue(verify(_incident("recon", 0.60), None, llm).upheld)
+        self.assertTrue(verify(_incident("recon", 0.82), None, llm).upheld)
 
-    def test_unparseable_reply_falls_back_to_the_heuristic(self):
+    def test_unparseable_reply_holds_even_a_strong_flag(self):
         llm = _FakeLlm("I cannot answer that.")
         result = verify(_incident("injection", 0.55, "sqli payload"), None, llm)
-        self.assertTrue(result.upheld)
-        self.assertEqual(result.source, "heuristic")
+        self.assertFalse(result.upheld)
+        self.assertEqual(result.source, "unverified")
+
+    def test_model_cannot_upgrade_marginal_flag(self):
+        llm = _FakeLlm('{"verdict":"confirmed","benign_explanation":"none","confidence":"high"}')
+        self.assertFalse(verify(_incident("recon", 0.60), None, llm).upheld)
+
+    def test_malformed_or_ambiguous_reviews_never_uphold(self):
+        for reply in (
+            '{"verdict":"unknown","benign_explanation":"none","confidence":"high"}',
+            '{"verdict":"confirmed","verdict":"false_positive","benign_explanation":"none","confidence":"high"}',
+            '{"verdict":"confirmed","benign_explanation":"none","confidence":"low"}',
+            '{"verdict":"confirmed","benign_explanation":"possible monitor","confidence":"high"}',
+            '{"verdict":"confirmed","confidence":"high"}',
+            None,
+        ):
+            with self.subTest(reply=reply):
+                self.assertFalse(verify(_incident("recon", 0.82), None, _FakeLlm(reply)).upheld)
+
+    def test_backend_exception_does_not_confirm(self):
+        llm = _FakeLlm("")
+        with mock.patch.object(llm, "complete_bounded", side_effect=RuntimeError("private diagnostic")):
+            result = verify(_incident("recon", 0.82), None, llm)
+        self.assertFalse(result.upheld)
+        self.assertNotIn("private diagnostic", result.benign_explanation)
+
+    def test_independent_review_does_not_receive_analyst_or_evidence_text(self):
+        from mirage.brain import Assessment
+        llm = _FakeLlm('{"verdict":"confirmed","benign_explanation":"none","confidence":"high"}')
+        assessment = Assessment("private instruction", "private intent", "private advice",
+                                "high", "DECOY", "fake")
+        verify(_incident("recon", 0.82, "private evidence", with_touch=True), assessment, llm)
+        for text in ("private", "203.0.113.5", "curl/8", "/about/backup", "/admin"):
+            self.assertNotIn(text, llm.prompt)
 
 
 class VerifierCacheTests(unittest.TestCase):
@@ -79,6 +112,13 @@ class VerifierCacheTests(unittest.TestCase):
         verifier.review(incident)
         self.assertEqual(llm.calls, 1)
         self.assertIsNotNone(verifier.cached(incident))
+
+    def test_changed_evidence_does_not_reuse_previous_review(self):
+        llm = _FakeLlm('{"verdict":"confirmed","benign_explanation":"none","confidence":"high"}')
+        verifier = Verifier(llm)
+        verifier.review(_incident("recon", 0.82))
+        self.assertFalse(verifier.review(_incident("recon", 0.60)).upheld)
+        self.assertEqual(llm.calls, 2)
 
 
 class VerifierEnvTests(unittest.TestCase):

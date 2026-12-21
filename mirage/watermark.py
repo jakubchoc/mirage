@@ -125,6 +125,18 @@ class LinkageStore:
             " slot TEXT NOT NULL,"
             " served_at REAL NOT NULL)"
         )
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS marks_served_at_idx ON marks (served_at)"
+        )
+        self._db.commit()
+
+    def prune(self, before: float) -> int:
+        """Delete marks last served strictly before the supplied Unix timestamp."""
+        with self._lock, self._db:
+            cursor = self._db.execute(
+                "DELETE FROM marks WHERE served_at < ?", (before,)
+            )
+            return cursor.rowcount
 
     def record(self, token: str, session: str, slot: str, now: float) -> None:
         with self._lock:

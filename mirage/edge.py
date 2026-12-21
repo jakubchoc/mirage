@@ -166,7 +166,11 @@ class Edge:
             return response
         if body == response.body:
             return response
-        headers = [(name, value) for name, value in response.headers if name.lower() != "cache-control"]
+        # Body-dependent validators and digests no longer describe the rewritten response.
+        stale_headers = {"cache-control", "etag", "content-md5", "digest",
+                         "content-digest", "repr-digest", "last-modified"}
+        headers = [(name, value) for name, value in response.headers
+                   if name.lower() not in stale_headers]
         headers.append(("Cache-Control", "no-store"))
         return Proxied(response.status, headers, body)
 

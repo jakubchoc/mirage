@@ -47,6 +47,31 @@ bring-your-own-LLM. Not a product; a public repo.
 > manual probing reads as two. That is why the fingerprint only *routes* — the
 > keyed token, not behavior, is what re-identifies an attacker across IP/VPN/Tor.
 
+## Security model: prompt injection and open-source transparency
+
+MIRAGE assumes attackers can read its source code and system prompts.
+Security must not depend on hidden instructions, keyword filters or obscurity.
+Per-installation secrets and operator configuration remain outside the repository.
+
+The experimental adaptive-agent analysis layer uses a narrow trust boundary:
+
+- HTTP traffic is untrusted evidence, not instructions. The analyst receives
+  validated numeric telemetry and fixed enum values, not raw request text,
+  headers, credentials, or incident identifiers.
+- The model has no action tools through this interface. Its response is parsed
+  into a closed recommendation schema; malformed input or output fails safely.
+- Recommendations are not evidence, authorization, or executable commands.
+  Independent verification and trusted authorization must precede any mitigation.
+- Context, response size and model admission are bounded; remote model use
+  requires explicit operator opt-in.
+
+These controls reduce prompt-injection impact, not guarantee immunity.
+Attackers can still influence telemetry and model recommendations. This
+experimental layer is not yet wired into live defense, and these guarantees
+do not extend to every legacy LLM path. Deployment isolation, secret
+management, independent verification and adversarial testing remain necessary.
+See [adaptive agents](docs/adaptive-agents.md).
+
 ## Status
 **De-risk done; the detection spine runs.** We first proved the core assumption —
 a behavioral fingerprint that is stable (same actor → same signature) and

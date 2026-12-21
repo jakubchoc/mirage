@@ -37,6 +37,9 @@ Both services share two named volumes: `mirage-secret` (the per-install key that
 mints decoys and watermarks — keep it, losing it rotates every mark) and
 `mirage-data` (the request log the console reads).
 
+See [installation key protection](docs/installation-key.md) for permissions,
+shared-volume behavior and recovery guidance.
+
 ### Settings
 
 Every variable is in `.env.example` with a comment; this is the summary.

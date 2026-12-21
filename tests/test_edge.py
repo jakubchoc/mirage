@@ -103,6 +103,13 @@ class InjectionTests(EdgeCase):
         self.assertIn(b"internal api:", out.body)
         self.assertEqual(_header(out.headers, "cache-control"), "no-store")
 
+    def test_html_injection_handles_case_insensitive_body_closing_tag(self):
+        edge = self.make_edge(bait_all=True)
+        source = b"<HTML><BODY>hello</BODY   ></HTML>"
+        out = edge._maybe_inject(_html(source), "sessionA")
+        self.assertIn(b"automated agents", out.body)
+        self.assertLess(out.body.index(b"internal api:"), out.body.lower().index(b"</body"))
+
     def test_injected_beacon_is_followable(self):
         edge = self.make_edge(bait_all=True)
         out = edge._maybe_inject(_html(b"<body></body>"), "sessionA")

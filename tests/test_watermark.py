@@ -6,6 +6,7 @@ reusing its own mark, or benign traffic carrying no mark, never links.
 """
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from mirage.appmodel import learn
@@ -33,6 +34,23 @@ class WatermarkTest(unittest.TestCase):
     def tearDown(self):
         self.store.close()
         self._dir.cleanup()
+
+    def test_concurrent_store_records_and_reads(self):
+        def record_and_read(i):
+            token = f"{i:016x}"
+            session = f"session-{i}"
+            self.store.record(token, session, "api_param", float(i))
+            return token, session, self.store.origin(token)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(record_and_read, range(128)))
+
+        for token, session, origin in results:
+            with self.subTest(token=token):
+                self.assertIsNotNone(origin)
+                self.assertEqual(origin.session, session)
+                self.assertEqual(origin.slot, "api_param")
+                self.assertEqual(self.store.origin(token), origin)
 
     def test_surface_is_deterministic_per_session(self):
         self.assertEqual(self.marker.surface_for("A").tokens(),

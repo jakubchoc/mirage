@@ -45,6 +45,7 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | --- | --- | --- |
 | `MIRAGE_UPSTREAM` | your app's base URL (required) | — |
 | `MIRAGE_EDGE_BIND` | host interface the edge publishes on | `0.0.0.0` |
+| `MIRAGE_WATERMARK_TTL_DAYS` | days to retain watermark mappings in the edge; `0` disables automatic deletion | `90` |
 | `MIRAGE_LLM_BASE` | an OpenAI-compatible endpoint for decoy content + the analyst | unset (deterministic fallback) |
 | `MIRAGE_LLM_MODEL` | model id at that endpoint | unset |
 | `MIRAGE_LLM_KEY` | bearer token, if the endpoint needs one | unset |
@@ -54,6 +55,14 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
 | `MIRAGE_AUTONOMY` | `autonomous` lets the analyst's call drive the response; `advise` lets the rule decide and the brain only annotate | `advise` |
 | `MIRAGE_APPROVAL` | `supervised` holds slow/decoy for your approval in the console; `auto` acts on its own | `auto` |
+
+The edge prunes watermark mappings at startup and once per hour, based on the
+last time a mark was served. Expired mappings cannot be used to link later
+requests back to their original sessions. Set `MIRAGE_WATERMARK_TTL_DAYS=0`
+before starting the edge if you need indefinite historical linkage. This does
+not delete request logs, agent beacon mappings, or signed evidence packages,
+and does not automatically shrink the SQLite file. Standalone commands do not
+schedule cleanup.
 
 **The brain's gear selector** is these two knobs together. `advise` + `auto` is
 the default (the rule acts autonomously, the analyst advises). Turn `MIRAGE_AUTONOMY`

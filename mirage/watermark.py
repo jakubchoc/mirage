@@ -26,8 +26,13 @@ reusing what he learned.
 from __future__ import annotations
 
 import hmac
+import logging
+import os
 import re
+import sqlite3
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -35,6 +40,9 @@ from pathlib import Path
 from .appmodel import AppModel
 
 DEFAULT_DB = Path.home() / ".mirage" / "watermarks.db"
+DEFAULT_RETENTION_DAYS = 90
+_RETENTION_INTERVAL = 3600
+_LOG = logging.getLogger(__name__)
 
 # Recon-only surface we mark. Each is served inside a per-session dynamic
 # response, never a cacheable static asset (see the CDN constraint in the doc).
@@ -111,9 +119,6 @@ class LinkageStore:
     one file, no server, true to the simple-install rule."""
 
     def __init__(self, path: Path | str = DEFAULT_DB):
-        import sqlite3
-        import threading
-
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -156,6 +161,56 @@ class LinkageStore:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+
+def retention_days_from_env() -> int:
+    """Read the edge's retention policy; zero preserves marks indefinitely."""
+    raw = os.environ.get("MIRAGE_WATERMARK_TTL_DAYS", str(DEFAULT_RETENTION_DAYS))
+    try:
+        days = int(raw)
+        if days < 0:
+            raise ValueError
+        # Reject values too large for a floating-point Unix timestamp cutoff.
+        float(days * 86400)
+    except (ValueError, OverflowError):
+        raise ValueError(
+            "MIRAGE_WATERMARK_TTL_DAYS must be a non-negative integer"
+        ) from None
+    return days
+
+
+def _prune_expired(store: LinkageStore, days: int) -> None:
+    try:
+        store.prune(before=time.time() - days * 86400)
+    except sqlite3.Error:
+        # A transient database failure must not stop the edge or future cleanup.
+        _LOG.exception("Watermark retention cleanup failed")
+
+
+def _retention_loop(store: LinkageStore, days: int, stop: threading.Event) -> None:
+    while not stop.wait(_RETENTION_INTERVAL):
+        _prune_expired(store, days)
+
+
+@contextmanager
+def maintain_retention(store: LinkageStore, days: int):
+    """Prune on entry and hourly thereafter, stopping the worker on exit."""
+    if days == 0:
+        yield
+        return
+    if days < 0:
+        raise ValueError("retention days must be non-negative")
+
+    _prune_expired(store, days)
+    stop = threading.Event()
+    worker = threading.Thread(target=_retention_loop, args=(store, days, stop),
+                              name="watermark-retention", daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
 
 
 def _token(secret: bytes, session: str, slot: str) -> str:

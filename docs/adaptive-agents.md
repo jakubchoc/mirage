@@ -173,3 +173,19 @@ must be implemented separately.
 The existing legacy LLM callers keep their original transport behavior; this
 PR does not claim to secure all of them. No live engine wiring, model credentials,
 provider-specific API validation or external calls are added to the test suite.
+
+## Independent evidence verification
+
+The experimental IndependentVerifier dispatches only operator-registered exact
+resource/check pairs. Evidence must match the candidate incident, context,
+revision, resource and check. Missing checks, malformed results and callback
+failures return no evidence. Confirmed, rejected and inconclusive outcomes
+are distinct. Model agreement is not evidence.
+
+This is a contract for trusted read-only check implementations, not a live
+vulnerability scanner or proof of independence. No checks are registered by
+default. The caller must enforce callback isolation, deadlines, evidence
+provenance and current context freshness before using results. Evidence
+references are not durable records or authorization. The action gateway and
+approval checks remain separate. No model may register checks or submit
+trusted evidence directly.

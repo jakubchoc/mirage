@@ -43,6 +43,19 @@ class InjectionTests(EdgeCase):
         self.assertIn(b"internal api:", out.body)
         self.assertEqual(_header(out.headers, "cache-control"), "no-store")
 
+    def test_rewritten_response_drops_stale_validators(self):
+        edge = self.make_edge(bait_all=True)
+        headers = [("Content-Type", "text/html"), ("ETag", '"original"'),
+                   ("Content-Digest", "sha-256=:abc:"), ("Last-Modified", "yesterday"),
+                   ("X-Custom", "keep")]
+        original = Proxied(200, headers, b"<body>hello</body>")
+        out = edge._maybe_inject(original, "sessionA")
+        for name in ("etag", "content-digest", "last-modified"):
+            self.assertEqual(_header(out.headers, name), "")
+        self.assertEqual(_header(out.headers, "x-custom"), "keep")
+        edge.should_bait = lambda session: False
+        self.assertIs(edge._maybe_inject(original, "sessionA"), original)
+
     def test_injected_beacon_is_followable(self):
         edge = self.make_edge(bait_all=True)
         out = edge._maybe_inject(_html(b"<body></body>"), "sessionA")

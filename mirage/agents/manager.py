@@ -11,12 +11,13 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from ..actions.gateway import validate_id
 from ..detector import Verdict, verdict_confidently_hostile
 from ..fingerprint import FEATURE_NAMES
+from .memory import MemoryEntry, MemoryLimits, MemorySnapshot
 
 
 class Admission(Enum):
@@ -39,6 +40,8 @@ class AgentContext:
     fingerprint: tuple[float, ...]
     created_at: float
     last_seen_at: float
+    memory: MemorySnapshot = field(default_factory=MemorySnapshot)
+    version: int = 0
 
 
 @dataclass(frozen=True)
@@ -74,11 +77,15 @@ class AgentManager:
     """
 
     def __init__(self, *, max_active: int = 128, idle_seconds: float = 900,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 memory_limits: MemoryLimits = MemoryLimits()):
         if type(max_active) is not int or not 1 <= max_active <= 4096:
             raise ValueError("agent capacity must be between 1 and 4096")
         if type(idle_seconds) not in (int, float) or not 0 < idle_seconds <= 86400:
             raise ValueError("agent idle timeout must be positive and at most one day")
+        if type(memory_limits) is not MemoryLimits:
+            raise ValueError("invalid memory limits")
+        self._memory_limits = memory_limits
         self._capacity = max_active
         self._idle = idle_seconds
         self._clock = clock
@@ -103,7 +110,8 @@ class AgentManager:
             self._expire(now)
             existing = self._active.get(incident)
             if existing is not None:
-                updated = replace(existing, fingerprint=features, last_seen_at=now)
+                updated = replace(existing, fingerprint=features, last_seen_at=now,
+                                  version=existing.version + 1)
                 self._active[incident] = updated
                 return AdmissionResult(Admission.UPDATED, updated)
             if len(self._active) >= self._capacity:
@@ -111,6 +119,26 @@ class AgentManager:
             context = AgentContext(secrets.token_hex(16), incident, features, now, now)
             self._active[incident] = context
             return AdmissionResult(Admission.CREATED, context)
+
+    def remember(self, expected: AgentContext, entry: MemoryEntry) -> AgentContext | None:
+        """Compare-and-set on the exact active snapshot, without refreshing idle time.
+
+        The trusted orchestrator must supply a fresh authoritative entry. A
+        stale model result cannot write into a refreshed or replacement context.
+        """
+        if type(expected) is not AgentContext:
+            return None
+        with self._lock:
+            self._expire(self._clock())
+            current = self._active.get(expected.incident)
+            if current is None or current != expected:
+                return None
+            memory = current.memory.remember(entry, self._memory_limits)
+            if memory is current.memory:
+                return current
+            updated = replace(current, memory=memory, version=current.version + 1)
+            self._active[current.incident] = updated
+            return updated
 
     def get(self, incident: str) -> AgentContext | None:
         """Read without prolonging lifetime."""

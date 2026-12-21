@@ -105,3 +105,32 @@ Replaying a log or restarting an engine creates new local event IDs; historical
 replay must be distinguished from actual new traffic before scheduling online
 analysis. Cross-process continuity, event deduplication at the ingestion source,
 stable archival IDs and wiring to AgentManager remain future work.
+
+## Bounded per-context memory
+
+Each active agent now owns an immutable memory snapshot with three separate
+lanes: recent structured observations (32 by default), latest finding
+references (16), and latest action references (16). Limits can be configured
+from 1 to 128 per lane. Heavy observation traffic cannot evict finding/action
+references merely by filling the observation lane. Each lane still evicts its
+own oldest entry at capacity; this is working context, not an audit or evidence
+archive. Finding and action references report states from future authoritative
+registries; neither a confirmed finding reference nor an effect-verified action
+reference is itself evidence, permission or proof of mitigation.
+
+Only typed numeric observation metadata, enums and opaque non-secret reference
+IDs are stored. No payloads, headers, arbitrary model text, prompts or
+credentials are needed. Operators must not use a secret as a reference ID;
+syntax validation cannot detect that mistake. Repeated or out-of-order
+observation revisions are ignored. The manager changes an immutable snapshot
+only if the submitted expected context still matches, including a monotonically
+increasing version to prevent stale writes even if the contents return to an
+earlier value. Memory writes do not extend the idle lifetime. Context expiry,
+finish or restart discards memory; replacement contexts do not inherit it.
+
+Memory ingestion is an internal trusted-control-plane API, not an agent tool.
+The orchestrator must supply fresh observations, independently confirmed
+findings and actually verified action states; the model must not be allowed to
+assert those states directly. Durable evidence storage, validated model-output
+parsing, prompt construction, token budgeting and live orchestration remain
+future work. The memory can be used without any model backend.

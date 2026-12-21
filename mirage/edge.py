@@ -23,6 +23,7 @@ import json
 import time
 import urllib.error
 import urllib.request
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,6 +38,9 @@ DEFAULT_EDGE_HOST = "127.0.0.1"
 DEFAULT_EDGE_PORT = 8080
 
 _UPSTREAM_TIMEOUT = 15.0
+
+# Bound the number of sessions retained by this long-lived edge process.
+_MAX_SESSIONS = 10_000
 
 # How many of a session's most recent requests the bait decision looks back over.
 _SESSION_HISTORY = 200
@@ -85,7 +89,7 @@ class Edge:
     on_request: Callable[[dict], None] | None = None
     links: list[Link] = field(default_factory=list)
     agent_signals: list[AgentSignal] = field(default_factory=list)
-    _seen: dict[str, list[Request]] = field(default_factory=dict)
+    _seen: OrderedDict[str, list[Request]] = field(default_factory=OrderedDict)
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         session = _session_key(request)
@@ -103,9 +107,12 @@ class Edge:
     def _remember(self, session: str, request: dict, status: int) -> None:
         full_path = request["path"] + (f"?{request['query']}" if request.get("query") else "")
         history = self._seen.setdefault(session, [])
+        self._seen.move_to_end(session)
         history.append(Request(full_path, status, request.get("ts", 0.0)))
         if len(history) > _SESSION_HISTORY:
             del history[:-_SESSION_HISTORY]
+        while len(self._seen) > _MAX_SESSIONS:
+            self._seen.popitem(last=False)
 
     def _bait(self, session: str) -> bool:
         if self.should_bait is not None:

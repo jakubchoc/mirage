@@ -8,7 +8,7 @@ from pathlib import Path
 
 from mirage.agentbait import AgentBait
 from mirage.appmodel import learn
-from mirage.edge import Edge, Proxied, _header
+from mirage.edge import Edge, Proxied, _MAX_SESSIONS, _SESSION_HISTORY, _header
 from mirage.watermark import LinkageStore, Watermarker
 
 SECRET = b"\x01" * 32
@@ -35,6 +35,35 @@ class EdgeCase(unittest.TestCase):
 def _html(body: bytes = b"<html><body><h1>hi</h1></body></html>") -> Proxied:
     return Proxied(200, [("Content-Type", "text/html; charset=utf-8")], body)
 
+
+
+class SessionMemoryTests(EdgeCase):
+    def test_session_count_is_bounded_and_oldest_session_is_evicted(self):
+        edge = self.make_edge()
+        for i in range(_MAX_SESSIONS):
+            edge._remember(f"session-{i}", {"path": "/", "ts": float(i)}, 200)
+
+        edge._remember("new-session", {"path": "/", "ts": 0.0}, 200)
+
+        self.assertEqual(len(edge._seen), _MAX_SESSIONS)
+        self.assertNotIn("session-0", edge._seen)
+        self.assertIn("new-session", edge._seen)
+
+    def test_activity_moves_session_to_most_recent_position(self):
+        edge = self.make_edge()
+        edge._remember("older", {"path": "/first", "ts": 1.0}, 200)
+        edge._remember("newer", {"path": "/second", "ts": 2.0}, 200)
+        edge._remember("older", {"path": "/third", "ts": 3.0}, 200)
+
+        self.assertEqual(list(edge._seen), ["newer", "older"])
+
+    def test_per_session_history_remains_bounded(self):
+        edge = self.make_edge()
+        for i in range(_SESSION_HISTORY + 5):
+            edge._remember("visitor", {"path": f"/{i}", "ts": float(i)}, 200)
+
+        self.assertEqual(len(edge._seen["visitor"]), _SESSION_HISTORY)
+        self.assertEqual(edge._seen["visitor"][0].path, "/5")
 
 class InjectionTests(EdgeCase):
     def test_html_gets_beacon_and_mark_served_no_store(self):

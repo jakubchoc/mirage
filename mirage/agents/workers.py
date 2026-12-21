@@ -131,6 +131,9 @@ class AnalysisPool(Generic[T]):
 
     def _run(self, incident: str, context_id: str, queued_at: float) -> Outcome[T]:
         try:
+            with self._lock:
+                if self._closed:
+                    return Outcome(WorkState.CANCELLED)
             if self._clock() - queued_at >= self._max_queue_age:
                 return Outcome(WorkState.QUEUE_EXPIRED)
             context = self._manager.get(incident)

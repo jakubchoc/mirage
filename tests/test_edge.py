@@ -57,6 +57,12 @@ class InjectionTests(EdgeCase):
             Proxied(200, [("Content-Type", "application/json")], b'{"ok":true}'), "sessionA")
         self.assertIn("_ref", json.loads(out.body))
 
+    def test_vendor_json_content_type_gets_reference_mark(self):
+        out = self.make_edge(bait_all=True)._maybe_inject(
+            Proxied(200, [("Content-Type", "application/problem+json; charset=utf-8")],
+                    b'{"title":"not found"}'), "sessionA")
+        self.assertIn("_ref", json.loads(out.body))
+
     def test_other_content_types_pass_through_untouched(self):
         original = Proxied(200, [("Content-Type", "text/plain")], b"plain")
         out = self.make_edge(bait_all=True)._maybe_inject(original, "sessionA")

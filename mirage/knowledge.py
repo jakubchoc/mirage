@@ -79,6 +79,38 @@ def references_for(mode: str, payload_classes) -> tuple[Reference, ...]:
     return tuple(unique)
 
 
+_FIX_BY_CLASS: dict[str, str] = {
+    "SQLi": "Build the query with bound parameters (prepared statements); never paste a request value "
+            "into SQL. Validate the parameter's type and length first.",
+    "XSS": "Encode every request value for the context it is written into (HTML, attribute, script), "
+           "and add a Content-Security-Policy that forbids inline script.",
+    "path-traversal": "Resolve the requested file against a fixed base directory and refuse anything "
+                      "that leaves it; do not build file paths from request values.",
+    "command-injection": "Do not pass request values to a shell. Call the program with an argument "
+                         "list, or replace the shell-out with a library call.",
+    "log4shell": "Upgrade the logging library to a release without message lookups and never log raw "
+                 "request values through a formatter that evaluates them.",
+    "SSTI": "Never render a template built from request input; pass request values only as data to a "
+            "fixed template.",
+    "NoSQL": "Cast request values to the expected scalar type before they reach the query, so an "
+             "operator object cannot be smuggled in.",
+}
+_FIX_RECON = ("This path was found by guessing. If it should not be public, remove it or put it "
+              "behind authentication; if it must exist, make sure it reveals nothing without a session.")
+_FIX_UNKNOWN = ("No hostile request on this path is in the current window. Review the reason it was "
+                "closed, and reopen it once the app is fixed.")
+
+
+def remediation_for(modes, payload_classes) -> tuple[str, ...]:
+    """A rule-based first suggestion for how to fix what was hit — per injection
+    class observed, plus the recon note. It is a starting point from fixed text,
+    not an analysis of the app's code."""
+    advice = [_FIX_BY_CLASS[name] for name in sorted(payload_classes) if name in _FIX_BY_CLASS]
+    if "recon" in modes:
+        advice.append(_FIX_RECON)
+    return tuple(advice) or (_FIX_UNKNOWN,)
+
+
 def as_dict(reference: Reference) -> dict:
     return {"scheme": reference.scheme, "id": reference.id,
             "name": reference.name, "url": reference.url}

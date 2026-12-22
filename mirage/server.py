@@ -24,6 +24,7 @@ from __future__ import annotations
 import hmac
 import os
 import secrets
+import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,10 +36,16 @@ from .approval import ApprovalLedger
 from .appmodel import AppModel
 from .brain import Analyst
 from .campaign import context_by_actor
-from .dashboard import Posture, render
+from . import detector, knowledge
+from .closures import Closure, ClosureRefused, Closures
+from .dashboard import ClosedPath, Finding, Posture, Probe, render, render_vulnerabilities
+from .directives import MARK_BLOCKED
+from .mode import ModeSwitch, ModeUnavailable, parse as parse_mode
+from .notify import Notifier
 from .engine import Engine
 from .llm import Llm
 from .mimicry import body_for
+from .paths import interpretations
 from .response import Stance
 from .secret import load_or_create
 from .verifier import Verifier
@@ -49,6 +56,15 @@ REFRESH_SECONDS = 3
 _EVIDENCE_ROUTE = "/evidence/"
 _APPROVE_ROUTE = "/approve/"
 _DECLINE_ROUTE = "/decline/"
+_REOPEN_ROUTE = "/reopen"
+_REOPEN_ALL_ROUTE = "/reopen-all"
+_ACCEPT_ROUTE = "/closures/accept"
+_DISMISS_ROUTE = "/closures/dismiss"
+_MODE_ROUTE = "/mode"
+_VULNERABILITIES_ROUTE = "/vulnerabilities"
+_PAGES = ("/", _VULNERABILITIES_ROUTE)
+_MAX_EARLIER = 10
+_MAX_SAMPLES = 3
 
 ENV_CONSOLE_HOSTS = "MIRAGE_CONSOLE_HOSTS"   # extra names the console answers to, comma-separated
 _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
@@ -72,11 +88,15 @@ def serve(engine: Engine, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
           analyst: Analyst | None = None, app: AppModel | None = None,
           llm: Llm | None = None, verifier: Verifier | None = None,
           approvals: ApprovalLedger | None = None,
-          actuator: Actuator | None = None) -> None:
+          actuator: Actuator | None = None,
+          closures: Closures | None = None,
+          switch: ModeSwitch | None = None,
+          notifier: Notifier | None = None) -> None:
     if app is not None and llm is not None:
         threading.Thread(target=_warm_decoys, args=(engine, app, llm), daemon=True).start()
     handler = _make_handler(engine, analyst, app, verifier, approvals, actuator,
-                            hosts=allowed_hosts(host))
+                            hosts=allowed_hosts(host), closures=closures, switch=switch,
+                            notifier=notifier)
     ThreadingHTTPServer((host, port), handler).serve_forever()
 
 
@@ -135,7 +155,10 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                   approvals: ApprovalLedger | None = None,
                   actuator: Actuator | None = None,
                   hosts: frozenset[str] | None = None,
-                  token: str | None = None) -> type[BaseHTTPRequestHandler]:
+                  token: str | None = None,
+                  closures: Closures | None = None,
+                  switch: ModeSwitch | None = None,
+                  notifier: Notifier | None = None) -> type[BaseHTTPRequestHandler]:
     hosts = allowed_hosts(DEFAULT_HOST) if hosts is None else hosts
     token = token or secrets.token_urlsafe(32)   # one per process; stable across page refreshes
 
@@ -147,6 +170,8 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
                 self._console()
+            elif path == _VULNERABILITIES_ROUTE:
+                self._vulnerabilities()
             elif path.startswith(_EVIDENCE_ROUTE) and path.endswith(".json"):
                 self._download(unquote(path[len(_EVIDENCE_ROUTE):-len(".json")]))
             else:
@@ -162,12 +187,50 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                 approvals.approve(unquote(path[len(_APPROVE_ROUTE):]))
             elif approvals is not None and path.startswith(_DECLINE_ROUTE):
                 approvals.decline(unquote(path[len(_DECLINE_ROUTE):]))
+            elif closures is not None and path in (_REOPEN_ROUTE, _REOPEN_ALL_ROUTE,
+                                                   _ACCEPT_ROUTE, _DISMISS_ROUTE):
+                try:
+                    self._decide_path(path, form)
+                except sqlite3.Error:
+                    self.send_error(503)
+                    return
+            elif switch is not None and path == _MODE_ROUTE:
+                self._switch_mode(form.get("mode", [""])[0])
             else:
                 self.send_error(404)
                 return
+            back = form.get("back", ["/"])[0]
             self.send_response(303)
-            self.send_header("Location", "/")
+            self.send_header("Location", back if back in _PAGES else "/")
             self.end_headers()
+
+        def _decide_path(self, path: str, form: dict) -> None:
+            """The operator's word on a path. Reopening takes any closed path;
+            closing takes only a proposal that exists, by its id — never a path
+            typed into a form."""
+            if path == _REOPEN_ROUTE:
+                closures.reopen(form.get("path", [""])[0], reason="reopened from the console")
+            elif path == _REOPEN_ALL_ROUTE:
+                closures.reopen_all(reason="reopened from the console (all)")
+            elif path == _ACCEPT_ROUTE:
+                try:
+                    closures.accept(form.get("id", [""])[0])
+                except (ClosureRefused, ValueError):
+                    pass   # decided already, lapsed, or no room: the page shows where it stands
+            else:
+                closures.dismiss(form.get("id", [""])[0])
+
+        def _switch_mode(self, wanted: str) -> None:
+            mode = parse_mode(wanted)
+            if mode is None:
+                return
+            try:
+                changed = switch.set(mode)
+            except ModeUnavailable:
+                return
+            if changed and notifier is not None:
+                notifier.tell(f"MODE is now {mode.value.upper()} — switched in the console.",
+                              "mode_changed", mode=mode.value)
 
         def _addressed_to_us(self) -> bool:
             return _host_name(self.headers.get("Host", "")) in hosts
@@ -211,7 +274,16 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                           evidence=packages, decoy_previews=previews, verifications=verifications,
                           live=True, approvals=approvals.pending() if approvals else None,
                           enforcement=_enforcement(incidents, actuator),
-                          csrf_token=token, posture=_posture(approvals, actuator)).encode("utf-8")
+                          csrf_token=token, posture=_posture(approvals, actuator, closures, switch),
+                          closed=_closed_paths(closures, incidents),
+                          proposals=_proposals(closures)).encode("utf-8")
+            self._send(body, "text/html; charset=utf-8")
+
+        def _vulnerabilities(self) -> None:
+            body = render_vulnerabilities(
+                _findings(closures, engine.incidents()), csrf_token=token,
+                posture=_posture(approvals, actuator, closures, switch),
+                refresh_seconds=REFRESH_SECONDS).encode("utf-8")
             self._send(body, "text/html; charset=utf-8")
 
         def _download(self, actor: str) -> None:
@@ -240,11 +312,129 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
     return Handler
 
 
-def _posture(approvals: ApprovalLedger | None, actuator: Actuator | None) -> Posture | None:
+def _closed_paths(closures: Closures | None, incidents) -> list[ClosedPath] | None:
+    """The active closures, each with what it has turned away so far — counted
+    from the requests the edge itself marked as blocked, so it is what happened,
+    not what was meant to."""
+    if closures is None:
+        return None
+    try:
+        active, enforced = closures.active(), closures.enforced()
+    except sqlite3.Error:
+        return None
+    if not active:
+        return []
+    blocked = [(request, interpretations(request.path.split("?", 1)[0]))
+               for incident in incidents for request in incident.detection.requests
+               if request.enforced == MARK_BLOCKED]
+    views = []
+    for closure in active:
+        hits = [request for request, readings in blocked
+                if request.timestamp >= closure.since and any(closure.covers(r) for r in readings)]
+        views.append(ClosedPath(closure.path, closure.subtree, closure.reason, closure.since,
+                                closure.until, enforced, len(hits),
+                                len({request.src for request in hits if request.src})))
+    return views
+
+
+def _proposals(closures: Closures | None) -> list | None:
+    if closures is None:
+        return None
+    try:
+        return list(closures.proposals())
+    except sqlite3.Error:
+        return None
+
+
+def _path_of(request) -> str:
+    return request.path.split("?", 1)[0]
+
+
+def _findings(closures: Closures | None, incidents) -> list[Finding]:
+    """Every path that is closed, proposed, reopened or was closed earlier — each
+    with the hostile requests that found it (from the live window), what the
+    closure turned away, and a rule-based suggestion for the fix."""
+    if closures is None:
+        return []
+    try:
+        active, proposals = closures.active(), closures.proposals()
+        enforced, history = closures.enforced(), closures.history()
+    except sqlite3.Error:
+        return []
+    seen_requests = [(incident, request, interpretations(_path_of(request)))
+                     for incident in incidents for request in incident.detection.requests]
+
+    def on(path: str, subtree: bool):
+        scope = Closure(path, subtree, "", 0.0, 0.0)
+        return [(incident, request) for incident, request, readings in seen_requests
+                if any(scope.covers(reading) for reading in readings)]
+
+    def evidence(matches) -> dict:
+        probes, modes, classes = [], set(), set()
+        by_actor: dict[str, list] = {}
+        for incident, request in matches:
+            if incident.detection.verdict.is_attacker:
+                by_actor.setdefault(incident.detection.actor, [incident]).append(request)
+        for actor, (incident, *requests) in by_actor.items():
+            verdict = incident.detection.verdict
+            modes.add(verdict.mode)
+            classes |= detector.payload_classes(requests)
+            samples = tuple(dict.fromkeys(request.path[:160] for request in requests))[:_MAX_SAMPLES]
+            probes.append(Probe(
+                actor, incident.detection.source, verdict.mode, len(requests),
+                min(request.timestamp for request in requests),
+                max(request.timestamp for request in requests), samples,
+                tuple(sorted({request.status for request in requests if not request.enforced}))))
+        references = {reference.label: reference.url
+                      for mode in modes for reference in knowledge.references_for(mode, classes)}
+        return {"probes": tuple(probes), "fix": knowledge.remediation_for(modes, classes),
+                "references": tuple(references.items())}
+
+    findings, listed = [], set()
+    for closure in active:
+        matches = on(closure.path, closure.subtree)
+        hits = [request for _, request in matches
+                if request.enforced == MARK_BLOCKED and request.timestamp >= closure.since]
+        findings.append(Finding(
+            closure.path, closure.subtree, "closed", closure.reason, since=closure.since,
+            until=closure.until, enforced=enforced, turned_away=len(hits),
+            addresses=len({request.src for request in hits if request.src}), **evidence(matches)))
+        listed.add((closure.path, closure.subtree))
+    for proposal in proposals:
+        if (proposal.path, proposal.subtree) in listed:
+            continue
+        findings.append(Finding(
+            proposal.path, proposal.subtree, proposal.state.value, proposal.reason, proposal.by,
+            since=proposal.since, until=proposal.until, proposal_id=proposal.id,
+            minutes=proposal.minutes, **evidence(on(proposal.path, proposal.subtree))))
+        listed.add((proposal.path, proposal.subtree))
+    earlier = 0
+    for event in history:
+        key = (event.target, event.kind == "block_subtree")
+        if key in listed or event.action == "issued" or earlier >= _MAX_EARLIER:
+            continue
+        listed.add(key)
+        earlier += 1
+        findings.append(Finding(key[0], key[1], "earlier", event.reason, since=event.at,
+                                last_event="reopened" if event.action == "revoked" else "expired"))
+    return findings
+
+
+def _posture(approvals: ApprovalLedger | None, actuator: Actuator | None,
+             closures: Closures | None = None, switch: ModeSwitch | None = None) -> Posture | None:
     if approvals is None:
         return None
+    closing = None
+    if closures is not None:
+        try:
+            closing = closures.enforced()
+        except sqlite3.Error:
+            closing = None
     return Posture(supervised=approvals.supervised,
-                   edge_enforcing=actuator.edge_enforcing if actuator is not None else None)
+                   edge_enforcing=actuator.edge_enforcing if actuator is not None else None,
+                   edge_closing=closing,
+                   mode=switch.current.value if switch is not None else None,
+                   choices=switch.choices() if switch is not None else ())
 
 
 def _enforcement(incidents, actuator: Actuator | None) -> dict | None:

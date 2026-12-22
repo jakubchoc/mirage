@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 from mirage import directives
 from mirage.directives import (
-    MAX_DELAY_SECONDS, MAX_TTL_SECONDS, DirectiveFeed, DirectiveStore, Kind, following,
-    normalize_client,
+    CAN_BLOCK, CAN_SLOW, MARK_BLOCKED, MARK_SLOW, MAX_CLOSED_PATHS, MAX_DELAY_SECONDS,
+    MAX_TTL_SECONDS, DirectiveFeed, DirectiveStore, Kind, following, mark_of, normalize_client,
 )
 
 
@@ -164,14 +164,19 @@ class UntrustedRowTests(StoreCase):
 
 class EnforcerTests(StoreCase):
     def test_no_enforcer_until_one_beats(self):
-        self.assertFalse(self.store.enforcer_seen())
-        self.open().beat()
-        self.assertTrue(self.store.enforcer_seen())
+        self.assertFalse(self.store.enforcer_seen(CAN_SLOW))
+        self.open().beat(CAN_SLOW)
+        self.assertTrue(self.store.enforcer_seen(CAN_SLOW))
 
     def test_a_silent_enforcer_goes_stale(self):
-        self.store.beat()
+        self.store.beat(CAN_SLOW)
         self.clock.now += directives.ENFORCER_FRESH_SECONDS + 1
-        self.assertFalse(self.store.enforcer_seen())
+        self.assertFalse(self.store.enforcer_seen(CAN_SLOW))
+
+    def test_an_edge_that_only_closes_paths_is_not_a_slowing_one(self):
+        DirectiveFeed(self.open(), clock=self.clock, slows=False).refresh()
+        self.assertTrue(self.store.enforcer_seen(CAN_BLOCK))
+        self.assertFalse(self.store.enforcer_seen(CAN_SLOW))
 
 
 class DirectiveFeedTests(StoreCase):
@@ -215,9 +220,16 @@ class DirectiveFeedTests(StoreCase):
         self.assertEqual(feed.slow_seconds("203.0.113.9"), 8.0)
 
     def test_refreshing_marks_the_enforcer_alive(self):
-        self.assertFalse(self.store.enforcer_seen())
+        self.assertFalse(self.store.enforcer_seen(CAN_SLOW))
         self.fed(self.open(), self.clock)
-        self.assertTrue(self.store.enforcer_seen())
+        self.assertTrue(self.store.enforcer_seen(CAN_SLOW))
+        self.assertTrue(self.store.enforcer_seen(CAN_BLOCK))
+
+    def test_a_feed_that_may_not_slow_never_does(self):
+        self.store.issue(Kind.SLOW_CLIENT, "203.0.113.9", 8.0, 600.0)
+        feed = DirectiveFeed(self.store, clock=self.clock, slows=False)
+        feed.refresh()
+        self.assertEqual(feed.slow_seconds("203.0.113.9"), 0.0)
 
     def test_following_refreshes_at_once_and_stops_its_worker(self):
         self.store.issue(Kind.SLOW_CLIENT, "203.0.113.9", 8.0, 600.0)
@@ -230,6 +242,117 @@ class DirectiveFeedTests(StoreCase):
                     break
                 time.sleep(0.01)
             self.assertEqual(feed.slow_seconds("203.0.113.9"), 0.0)
+
+
+class ClosureDirectiveTests(StoreCase):
+    def close(self, path: str, kind: Kind = Kind.BLOCK_PATH, lifetime: float = 900.0):
+        return self.store.issue(kind, path, 0, lifetime, "why")
+
+    def test_a_closure_is_stored_in_its_canonical_spelling(self):
+        self.assertEqual(self.close("/API/Orders/").target, "/api/orders")
+        self.assertEqual(self.close("/%61dmin", Kind.BLOCK_SUBTREE).target, "/admin")
+        self.assertEqual({d.target for d in self.store.active()}, {"/api/orders", "/admin"})
+
+    def test_respelling_the_same_path_extends_the_one_closure(self):
+        first = self.close("/api/orders")
+        self.clock.now += 60
+        second = self.close("/API/orders/")
+        self.assertEqual(second.id, first.id)
+        self.assertEqual(len(self.store.active()), 1)
+
+    def test_what_is_not_a_closable_path_is_refused(self):
+        for bad in ("/", "api/orders", "/x?id=1", "/a/..", "203.0.113.9", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                self.close(bad)
+        with self.assertRaises(ValueError):
+            self.store.issue(Kind.BLOCK_PATH, "/api/orders", 8.0, 900.0)        # a closure carries no value
+        with self.assertRaises(ValueError):
+            self.close("/api/orders", lifetime=MAX_TTL_SECONDS + 1)
+        self.assertEqual(self.store.active(), ())
+
+    def test_only_a_handful_of_paths_can_be_closed_at_once(self):
+        for index in range(MAX_CLOSED_PATHS):
+            self.assertIsNotNone(self.close(f"/p/{index}", Kind.BLOCK_SUBTREE if index % 2 else Kind.BLOCK_PATH))
+        self.assertIsNone(self.close("/one/too/many"))
+        self.assertIsNotNone(self.close("/p/0"))                                  # extending is not a new one
+        self.assertIsNotNone(self.store.issue(Kind.SLOW_CLIENT, "203.0.113.9", 8.0, 600.0))  # holds are separate
+        self.store.revoke(Kind.BLOCK_PATH, "/p/0")
+        self.assertIsNotNone(self.close("/one/too/many"))
+
+    def test_reopening_accepts_any_spelling(self):
+        self.close("/api/orders")
+        self.assertTrue(self.store.revoke(Kind.BLOCK_PATH, "/API/Orders/"))
+        self.assertFalse(self.store.revoke(Kind.BLOCK_PATH, "/"))
+        self.assertEqual(self.store.active(), ())
+
+    def test_planted_closures_are_validated_and_capped_on_read(self):
+        raw = sqlite3.connect(str(self.path))
+        with raw:
+            for index, (kind, target) in enumerate(
+                    [("block_path", "/"), ("block_subtree", "/"), ("block_path", "/Not/Canonical/"),
+                     ("block_path", "no-slash"), ("block_subtree", "/a/..")]
+                    + [("block_path", f"/flood/{n}") for n in range(MAX_CLOSED_PATHS + 5)]):
+                raw.execute("INSERT INTO directives VALUES (?, ?, ?, 0, ?, ?, 'planted')",
+                            (f"x{index}", kind, target, self.clock.now + index, self.clock.now + 900))
+        raw.close()
+        active = self.store.active()
+        self.assertEqual(len(active), MAX_CLOSED_PATHS)
+        self.assertTrue(all(d.target.startswith("/flood/") for d in active))
+
+    def test_the_feed_closes_exact_paths_and_subtrees(self):
+        self.close("/api/orders")
+        self.close("/admin", Kind.BLOCK_SUBTREE)
+        feed = DirectiveFeed(self.store, clock=self.clock, slows=False)
+        self.assertFalse(feed.closing())
+        feed.refresh()
+        self.assertTrue(feed.closing())
+        self.assertEqual(feed.closed(["/api/orders"]), "/api/orders")
+        self.assertIsNone(feed.closed(["/api/orders/7"]))
+        self.assertEqual(feed.closed(["/admin/users/7"]), "/admin")
+        self.assertIsNone(feed.closed(["/administrator", "/static/app.js"]))
+
+    def test_a_stalled_feed_reopens_at_expiry(self):
+        self.close("/api/orders", lifetime=60.0)
+        feed = DirectiveFeed(self.store, clock=self.clock, slows=False)
+        feed.refresh()
+        self.clock.now += 61
+        self.assertIsNone(feed.closed(["/api/orders"]))
+
+
+class HistoryTests(StoreCase):
+    def test_issue_revoke_and_expiry_are_remembered(self):
+        self.store.issue(Kind.BLOCK_PATH, "/api/orders", 0, 60.0, "sqli in id")
+        self.store.issue(Kind.BLOCK_PATH, "/api/orders", 0, 60.0, "sqli in id")     # an extension, not an event
+        self.store.issue(Kind.SLOW_CLIENT, "203.0.113.9", 8.0, 30.0, "SLOW actor 02")
+        self.clock.now += 10
+        self.store.revoke(Kind.BLOCK_PATH, "/api/orders", "fixed")
+        self.clock.now += 100                                                       # the hold runs out
+        self.store.issue(Kind.BLOCK_PATH, "/x", 0, 60.0)                           # ...noticed on the next write
+        events = [(e.action, e.kind, e.target, e.reason) for e in reversed(self.store.history())]
+        self.assertEqual(events, [
+            ("issued", "block_path", "/api/orders", "sqli in id"),
+            ("issued", "slow_client", "203.0.113.9", "SLOW actor 02"),
+            ("revoked", "block_path", "/api/orders", "fixed"),
+            ("expired", "slow_client", "203.0.113.9", "SLOW actor 02"),
+            ("issued", "block_path", "/x", ""),
+        ])
+        expired = next(e for e in self.store.history() if e.action == "expired")
+        self.assertEqual(expired.at, 1_000_000.0 + 30.0)                            # when it fell due
+
+    def test_history_is_bounded(self):
+        with patch.object(directives, "_MAX_HISTORY", 5):
+            for index in range(12):
+                self.store.issue(Kind.BLOCK_PATH, f"/p/{index}", 0, 60.0)
+                self.store.revoke(Kind.BLOCK_PATH, f"/p/{index}")
+            self.assertLessEqual(len(self.store.history(limit=1000)), 6)
+
+
+class MarkTests(unittest.TestCase):
+    def test_only_the_edges_own_marks_are_read(self):
+        self.assertEqual(mark_of({"enforced": "slow"}), MARK_SLOW)
+        self.assertEqual(mark_of({"enforced": "blocked"}), MARK_BLOCKED)
+        for junk in ({}, {"enforced": True}, {"enforced": "anything"}, {"enforced": ["slow"]}, {"enforced": None}):
+            self.assertEqual(mark_of(junk), "")
 
 
 if __name__ == "__main__":

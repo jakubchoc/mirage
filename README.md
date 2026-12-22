@@ -4,7 +4,7 @@
 [![License: AGPL-3.0](https://img.shields.io/github/license/jakubchoc/mirage?color=2f6f4f)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-2f6f4f?logo=python&logoColor=white)](#run-it)
 [![Dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-2f6f4f)](#run-it)
-[![Tests](https://img.shields.io/badge/tests-167%20passing-2f6f4f)](tests)
+[![Tests](https://img.shields.io/badge/tests-576%20passing-2f6f4f)](tests)
 
 [Try it](#try-it-in-30-seconds) · [Screenshots](#screenshots) · [Run it](#run-it) · [Deploy](DEPLOY.md) · [Concept](CONCEPT.md) · [Contributing](CONTRIBUTING.md) · [License](#license)
 
@@ -76,8 +76,8 @@ The same assumption — the attacker has read this file — shapes the two place
 where MIRAGE can be made to *do* something:
 
 - **The operator console.** Binding to localhost keeps other machines out, not
-  the other pages open in the operator's browser. The console's one write
-  (Approve / Decline) therefore answers only to its own host names (a foreign
+  the other pages open in the operator's browser. The console's writes
+  (Approve / Decline, Reopen) therefore answer only to its own host names (a foreign
   `Host` is DNS rebinding), requires a browser-sent `Origin` to be the console
   itself, and needs a random per-process token only a page it served can carry.
   Nothing here is a secret in the repository.
@@ -86,8 +86,27 @@ where MIRAGE can be made to *do* something:
   operator has declared who may set `CF-Connecting-IP` (`MIRAGE_TRUSTED_PROXIES`);
   from anyone else the header is dropped before anything reads it, so a client
   can neither dodge a hold by claiming another address nor point one at somebody
-  else. Undeclared, the edge enforces nothing — a safe default, stated at startup
+  else. Undeclared, the edge slows nobody — a safe default, stated at startup
   and in the console.
+- **Closing a path.** Whoever can write `~/.mirage/directives.db` can slow a
+  client or close a path, so the file is created owner-only and refused if it is
+  a symlink or someone else's. The edge still treats every row as input to
+  validate, not as authority: an unknown kind, a path that is not in canonical
+  form, the root, or anything past the cap on closures is ignored. The console
+  can reopen any path, but it can close only a path that is already *proposed*,
+  named by the proposal's id and never by a path typed into a form — so a forged
+  request cannot choose what gets closed. Reading how paths are compared (`mirage/paths.py`) gains an attacker
+  nothing: the comparison errs toward refusing, so a spelling that gets through
+  is a different path, not a trick.
+- **Who may close a path, and how you find out.** Only the fully autonomous mode
+  lets an agent close a path without asking; in every other mode its request
+  becomes a proposal with a button. Every closure — whoever made it, from
+  whichever process — is announced (terminal, webhook) and listed in the console
+  with **Reopen now**, because the announcer reads the shared file itself instead
+  of trusting the code that wrote to it. A path you reopened is not closed again
+  by an agent for a day. Closing a path is itself a way to hurt a site, so an
+  agent's closures have the operator's bounds: an hour, sixteen paths, never the
+  root. The whole picture is in [`docs/architecture.md`](docs/architecture.md).
 
 ## Status
 **De-risk done; the detection spine runs.** We first proved the core assumption —
@@ -293,32 +312,54 @@ defender. The alert carries only what the actor did on our own surface.
 export MIRAGE_NOTIFY_WEBHOOK=https://hooks.slack.com/services/…   # comma-separate several
 ```
 
-### Decide who acts — the gear selector
-Two knobs set how much MIRAGE does on its own. `MIRAGE_AUTONOMY` chooses **who
-decides** the response: `advise` (default) lets the deterministic rule decide and
-the analyst only annotate; `autonomous` lets the analyst's call *drive* the
-response. `MIRAGE_APPROVAL` chooses **whether you sign off**: `auto` (default)
-acts on its own; `supervised` holds every consequential action (slow / decoy) at
-WARN — the attacker sees no change — until you click Approve in the console
-(localhost only, there is no network approval).
+### Who decides — three modes, one switch
+MIRAGE runs in one of three modes. The console shows all three at the top of
+every page, the active one marked, each with a sentence saying what it does.
+Switching is one click — guarded like every console write, announced as an alert,
+remembered across restarts.
+
+| mode | AI | slowing / decoying an attacker | closing a path |
+| --- | --- | --- | --- |
+| **Deterministic** | takes part in no decision | the rule acts by itself on a confirmed attacker | only you |
+| **Advisor** | advises — writes the assessment and the second opinion | held until you press **Approve** | a request becomes a proposal; you press **Close it** |
+| **Autonomous** | decides, within the safety floor | acts by itself | an agent may close without asking; you are alerted and can reopen at once |
 
 ```bash
-export MIRAGE_AUTONOMY=autonomous   # advise (default) | autonomous
-export MIRAGE_APPROVAL=supervised   # auto (default)    | supervised
+export MIRAGE_MODE=advisor   # deterministic | advisor | autonomous — only the starting mode
 ```
 
-They combine into a ladder: `advise`+`auto` (rule drives, brain advises) →
-`autonomous`+`supervised` (brain drives, you approve each move) → `autonomous`+
-`auto` (hands-off). Whatever the gear, the **deterministic safety floor never
-moves**: the brain can de-escalate freely but can never escalate past a
-confidently-hostile verdict, so a marginal signal is never tarpitted or routed to
-a decoy on the model's say-so alone.
+A fresh `watch` starts in the mode you last chose in the console; failing that,
+`MIRAGE_MODE`; failing that, **Advisor** when a model is configured and
+**Deterministic** when none is. Autonomous is never a default and needs a model —
+without one its button is disabled. (`MIRAGE_AUTONOMY` / `MIRAGE_APPROVAL` are
+still read as an older way to pick the starting mode.)
 
-The console states the gear it is in at the top of the page — *Acts on its own*
-or *Asks you first* — next to whether an edge is actually carrying decisions out.
-In supervised mode one attacker is one question: the approval is tied to his
+Deterministic is a smaller MIRAGE on purpose: detection, the rule-based response,
+decoys and your own levers, with no model-written analysis, no model-run
+verification and no agents. Whatever the mode, the **deterministic safety floor
+never moves**: a model can de-escalate freely but can never escalate past a
+confidently-hostile verdict, so a marginal signal is never tarpitted or routed to
+a decoy on a model's say-so alone.
+
+In Advisor mode one attacker is one question: the approval is tied to his
 address, not to a row label, covers every stance up to the one you approved, and
 lapses after a day.
+
+### Where MIRAGE sits — behind your nginx
+```
+visitors → Cloudflare (optional) → nginx (yours, stays) → MIRAGE edge → your app
+                                                              ↑
+                                    MIRAGE watch + console (beside the path, 127.0.0.1)
+```
+
+nginx keeps doing what it does — TLS, virtual hosts, static files. The one change
+is that its `proxy_pass` points at the MIRAGE edge instead of at the app; after
+that MIRAGE never touches nginx and holds no credentials for it. Everything
+MIRAGE does to traffic it does in the edge, so only what passes through the edge
+is defended. The tested nginx configuration is in
+[DEPLOY.md](DEPLOY.md#behind-nginx-the-usual-setup); the full map — processes,
+modes, what can and cannot be closed, and how to undo it — is
+[`docs/architecture.md`](docs/architecture.md).
 
 ### Making the decision real — the edge carries it out
 `watch` decides; `edge` is the process that touches traffic. A cleared **slow**
@@ -346,6 +387,62 @@ Honest limits: the first seconds of an attack run at full speed (detection plus 
 two-second hand-over); a slowed client looks slow, so requests the edge itself
 held are marked in the log and never counted as evidence of innocence; and an
 attacker spread across many addresses is flagged but not held.
+
+### Closing a path — taking a hole away until it is fixed
+When a hole is being used, the fastest safe move is usually not a patch but to
+take the path away. A closed path is answered `503` by the edge for **everyone**,
+without the app being contacted, until it expires or you reopen it:
+
+```bash
+python -m mirage close /api/orders --minutes 30 --reason "SQL injection in ?id"
+python -m mirage close /admin --subtree          # /admin and everything beneath it
+python -m mirage close /api/orders --propose     # close nothing: file a proposal for the console
+python -m mirage closures --history              # what is closed or proposed now, and what was
+python -m mirage reopen /api/orders              # or "Reopen now" in the console
+python -m mirage reopen --all                    # everything, at once
+```
+
+Three things hold whoever closed it and in whichever mode:
+
+- **Nothing is closed without you knowing.** Every closure is announced at once
+  (terminal, and your webhook) and stays at the top of the console — why, until
+  when, whether an edge is really enforcing it, how many requests from how many
+  addresses it turned away.
+- **You can undo it at once.** **Reopen now** or **Reopen all** in the console, or
+  the command line; the edge stops refusing within about half a second. Left
+  alone, a closure ends by itself — also when the console is down.
+- **Your word stands.** A path you reopened is not closed again by an agent for a
+  day; the console keeps it listed with **Close again**, so the switch works both
+  ways for you.
+
+Who closes: you, always. An agent only in **Autonomous** mode; in the other two
+its request is a *proposal* in the console — **Close it** or **Dismiss** — and
+nothing is closed until you press the button. The console's **Vulnerabilities**
+page collects every closed, proposed and earlier path with how it was found
+(which flagged actor sent what, and what the app answered), what the closure
+turned away, and a rule-based suggestion for the fix.
+
+What makes the lever safe to pull:
+
+- **Only that path.** Closing `/api/orders` says nothing about `/static/app.js`,
+  nor about `/api/orders/123` (close the subtree for that).
+- **No spelling walks around it.** Routers disagree on whether `/api/orders/`,
+  `/API/orders`, `/%61pi/orders`, `//api/orders`, `/x/../api/orders` or
+  `/api/orders;v=1` are the same route, and MIRAGE cannot know which router is
+  behind it. So a request is refused when *any* plausible reading of it is the
+  closed path (`mirage/paths.py`).
+- **Always temporary, always few.** At most an hour at a time (closing again
+  extends it), at most 16 paths at once, never the root.
+- **No client identity needed.** A closure is the same for every client, so it
+  works before `MIRAGE_TRUSTED_PROXIES` is set; slowing a client does not.
+
+Honest limits: a closure is exact, so a *different* path that reaches the same
+handler (a rewrite rule, `/api/orders.json`, `/v2/api/orders`) stays open until
+it is closed too; only requests that pass through the edge are covered; the
+suggested fix is chosen by rule from the class of attack, not from your code; and
+the agent that recognizes a hole and asks for the closure by itself is not built
+yet — today a request comes from you or from `close --propose`, through the same
+door and the same bounds an agent will use.
 
 ### A report you can hand to a human
 `mirage report <log> report.md` writes a portable incident report per flagged
@@ -416,6 +513,9 @@ mirage/                 the detection spine (pillar 1, runnable)
   response.py           turn a verdict into a graded directive (warn/slow/decoy) + the autonomy gear
   approval.py           supervised mode — hold a consequential action for operator approval
   directives.py         the watch -> edge seam: bounded, expiring instructions in one shared SQLite file
+  closures.py           close a path at the edge for everyone, for a limited time; proposals, reopen, and the operator's word standing
+  mode.py               the one switch: deterministic | advisor | autonomous, and what each sets
+  paths.py              read a request path every way a router might, so a closed path has no second spelling
   actuator.py           turn a cleared SLOW into a hold on the attacker's address, and say what was enforced
   incident.py           bind one actor's detection + response + decoy touches
   brain.py              pillar-3 analyst — a grounded, advisory (or driving) assessment
@@ -427,7 +527,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   engine.py             rolling-window live loop tying it together
   notify.py             alert the operator (terminal + webhook) when the responder acts
   dashboard.py          render detections as a console
-  server.py             serve the live console on localhost (+ approve/decline)
+  server.py             serve the live console on localhost (+ approve/decline, mode switch, close/reopen, vulnerabilities)
 benchmarks/             compare LLM backends for the pillar-3 brain
   run_brain.py          assess a fixed incident set with any backend (or the heuristic)
   compare.py            aggregate the runs into RESULTS.md — the model-choice guide

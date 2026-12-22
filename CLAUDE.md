@@ -42,9 +42,33 @@ after a day. `directives.py` + `actuator.py` make SLOW real: `watch` writes an
 expiring "slow this client" directive to `~/.mirage/directives.db`, and the edge
 (a separate process) holds that client's requests — only for single-address
 sessions, only until ten minutes past the last hostile request, never for an
-address that also shows normal traffic. The edge enforces nothing until
+address that also shows normal traffic. The edge slows nobody until
 `MIRAGE_TRUSTED_PROXIES` says who may set `CF-Connecting-IP` (`none` = clients
-connect directly). `MIRAGE_AUTONOMY` is the other half of the gear selector:
+connect directly). `closures.py` + `paths.py` close a path: `mirage close <path>`
+(the operator's lever) issues
+an expiring `block_path`/`block_subtree` directive and the edge answers that
+path 503 for everyone, under every spelling a router might accept
+(`paths.interpretations`) and touching nothing else — at most an hour, at most 16
+at once, never the root, no trust declaration needed. The console lists closures
+(enforced or not, what they turned away) with a guarded Reopen / Reopen all.
+Anything that is not the operator asks through `Closures.request()`: it closes
+only in the autonomous mode, otherwise it files a proposal the operator turns on
+(Close it) or dismisses in the console — the console can close only a proposed
+path, by its id. A path the operator reopened or dismissed is not closed again by
+an agent for a day. Every closure, proposal and reopening is announced
+(`closures.Announcer`, reading the store, so no writer can skip it). No agent
+calls `request()` yet — `mirage close --propose` is the stand-in.
+`mode.py` is the one switch (`MIRAGE_MODE`, and three buttons in the console,
+remembered in `directives.db`): `deterministic` (rules only, no model asked, the
+rule slows by itself), `advisor` (model advises; slow/decoy/close wait for the
+operator's button), `autonomous` (model drives, an agent may close; needs a
+model). A fresh `watch` starts in Advisor when a model is configured and
+Deterministic otherwise; `MIRAGE_AUTONOMY`/`MIRAGE_APPROVAL` are legacy inputs to
+that choice. The console's `/vulnerabilities` page lists closed, proposed and
+earlier paths with how each was found and a rule-based fix
+(`knowledge.remediation_for`). Where MIRAGE sits (Cloudflare → nginx → edge →
+app), the modes and the reversibility promises are in `docs/architecture.md`.
+`MIRAGE_AUTONOMY` is the other half of the older gear selector:
 `advise` (default) lets the deterministic rule decide and the analyst only
 annotate; `autonomous` lets the analyst's stance (`Analyst.suggested_stance`)
 drive the response — still behind the same safety floor
@@ -119,6 +143,13 @@ python -m mirage edge --upstream <app-url> --log requests.jsonl
 python -m mirage edge --upstream <app-url> --log requests.jsonl --trusted-proxies 127.0.0.1
 python -m mirage watch requests.jsonl --group-by ip
 
+# close a path at the edge for everyone until the app is fixed (expires on its own)
+python -m mirage close /api/orders --minutes 30 --reason "SQL injection in ?id"
+python -m mirage closures --history
+python -m mirage reopen /api/orders
+python -m mirage close /api/orders --propose     # file a proposal for the console; closes nothing
+python -m mirage reopen --all
+
 # build a tamper-evident forensic package (hash-chained facts + HMAC signature) per actor
 python -m mirage evidence <logfile>
 ```
@@ -133,7 +164,7 @@ to the simple-install rule). Postgres is deferred until MIRAGE is a real
 multi-source deployment; the store is kept swappable so that move is easy.
 
 The console binds `127.0.0.1` (operator's own view, never a public surface — do
-not bind `0.0.0.0`). Its POSTs (Approve/Decline) are guarded by a Host allowlist,
+not bind `0.0.0.0`). Its POSTs (Approve/Decline, mode switch, Close it/Dismiss, Reopen) are guarded by a Host allowlist,
 an Origin check and a per-process token; `MIRAGE_CONSOLE_HOSTS` adds host names.
 
 ## Conventions

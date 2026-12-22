@@ -69,6 +69,12 @@ class Verifier:
         self._cache: dict[str, Verification] = {}
         self._lock = threading.Lock()
 
+    def use(self, llm: Llm | None) -> None:
+        """Change the backend at run time (None: the deterministic heuristic)."""
+        with self._lock:
+            self._llm = llm
+            self._cache.clear()
+
     def review(self, incident: Incident, assessment: Assessment | None = None,
                campaign: CampaignContext | None = None) -> Verification:
         key = _cache_key(incident)

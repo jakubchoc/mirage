@@ -4,21 +4,26 @@ plainly what mode it is in and what actually happened to a slowed attacker."""
 import http.client
 import os
 import re
+import shutil
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
 from mirage.actuator import Enforcement, Outcome
 from mirage.appmodel import learn
 from mirage.approval import ApprovalLedger, Mode, State
-from mirage.dashboard import Posture, render
+from mirage.closures import Closures
+from mirage.dashboard import ClosedPath, Posture, render
+from mirage.directives import CAN_BLOCK, DirectiveStore
 from mirage.detector import Verdict
 from mirage.engine import Detection, Engine
 from mirage.fingerprint import Request
 from mirage.incident import Incident
 from mirage.response import Responder, Response, Stance
-from mirage.server import ENV_CONSOLE_HOSTS, _make_handler, allowed_hosts
+from mirage.server import ENV_CONSOLE_HOSTS, _closed_paths, _make_handler, allowed_hosts
 from mirage.tripwire import Tripwire
 
 SECRET = b"\x07" * 32
@@ -41,8 +46,13 @@ class ConsoleCase(unittest.TestCase):
     def setUp(self):
         self.ledger = ApprovalLedger(Mode.SUPERVISED)
         self.engine = _engine(self.ledger)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        self.store = DirectiveStore(Path(tmp) / "directives.db")
+        self.addCleanup(self.store.close)
+        self.closures = Closures(self.store)
         handler = _make_handler(self.engine, None, None, approvals=self.ledger,
-                                hosts=allowed_hosts("127.0.0.1"), token=TOKEN)
+                                hosts=allowed_hosts("127.0.0.1"), token=TOKEN, closures=self.closures)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -119,6 +129,120 @@ class ApprovalGuardTests(ConsoleCase):
         self.assertEqual(self.call("GET", "/", Host="LOCALHOST")[0], 200)
 
 
+class ReopenTests(ConsoleCase):
+    def reopen(self, body: str, **headers) -> int:
+        return self.call("POST", "/reopen", body, **headers)[0]
+
+    def test_the_console_lists_a_closed_path_and_offers_the_way_back(self):
+        self.closures.close("/api/orders", minutes=10, reason="sqli in id")
+        _, _, page = self.call("GET", "/")
+        self.assertIn("Closed paths (1)", page)
+        self.assertIn("<code>/api/orders</code>", page)
+        self.assertIn("sqli in id", page)
+        self.assertIn('action="/reopen"', page)
+        self.assertIn('name="path" value="/api/orders"', page)
+        self.assertIn("Not enforced", page)                # no edge is listening in this test
+
+    def test_reopen_now_reopens(self):
+        self.closures.close("/api/orders")
+        self.assertEqual(self.reopen(f"csrf={TOKEN}&path=%2Fapi%2Forders",
+                                     Origin=f"http://127.0.0.1:{self.port}"), 303)
+        self.assertEqual(self.closures.active(), ())
+        self.assertEqual(self.store.history()[0].reason, "reopened from the console")
+
+    def test_reopen_is_guarded_like_every_other_write(self):
+        self.closures.close("/api/orders")
+        path = "path=%2Fapi%2Forders"
+        self.assertEqual(self.reopen(path), 403)
+        self.assertEqual(self.reopen(f"csrf=guess&{path}"), 403)
+        self.assertEqual(self.reopen(f"csrf={TOKEN}&{path}", Origin="https://evil.example"), 403)
+        self.assertEqual(self.reopen(f"csrf={TOKEN}&{path}", Host=f"attacker.example:{self.port}"), 403)
+        self.assertEqual(len(self.closures.active()), 1)
+
+    def test_reopening_nothing_is_harmless(self):
+        for path in ("", "%2Fnever%2Fclosed", "not-a-path", "%2F"):
+            self.assertEqual(self.reopen(f"csrf={TOKEN}&path={path}"), 303, path)
+
+    def test_the_console_cannot_close_a_path_by_post(self):
+        """Closing is deliberate: the command line today, a confirmed finding later —
+        never a form another page could try to submit."""
+        self.assertEqual(self.call("POST", "/close", f"csrf={TOKEN}&path=%2Flogin")[0], 404)
+        self.assertEqual(self.closures.active(), ())
+
+
+class ClosedPathViewTests(unittest.TestCase):
+    def page(self, **fields) -> str:
+        entry = ClosedPath(**{"path": "/api/orders", "subtree": False, "reason": "sqli in id",
+                              "since": 1_000_000.0, "until": 1_000_900.0, "enforced": True, **fields})
+        return render([], csrf_token=TOKEN, closed=[entry])
+
+    def test_an_enforced_closure_says_what_it_turned_away(self):
+        page = self.page(turned_away=7, addresses=2)
+        self.assertIn("Enforced by the edge", page)
+        self.assertIn("turned away 7 request(s) from 2 address(es)", page)
+        self.assertIn("answered 503 for everyone until", page)
+
+    def test_a_quiet_closure_says_so(self):
+        self.assertIn("nothing has asked for it since", self.page())
+
+    def test_a_closure_nobody_enforces_is_not_called_closed(self):
+        page = self.page(enforced=False, turned_away=0)
+        self.assertIn("Not enforced", page)
+        self.assertIn("this path is still open", page)
+        self.assertNotIn("Enforced by the edge", page)
+
+    def test_a_subtree_is_named_as_one(self):
+        self.assertIn("and everything beneath it", self.page(subtree=True))
+
+    def test_the_reason_is_escaped(self):
+        page = self.page(reason='<script>alert(1)</script>')
+        self.assertNotIn("<script>alert(1)</script>", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+
+    def test_nothing_closed_shows_no_panel(self):
+        self.assertNotIn('class="closures"', render([], csrf_token=TOKEN, closed=[]))
+        self.assertNotIn('class="closures"', render([]))
+
+
+class TurnedAwayCountTests(unittest.TestCase):
+    """The panel counts what the edge marked as blocked — what happened, not what
+    was meant to — and only for the closure that covers it."""
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        self.now = 1_000_000.0
+        self.store = DirectiveStore(Path(tmp) / "directives.db", clock=lambda: self.now)
+        self.addCleanup(self.store.close)
+        self.closures = Closures(self.store)
+
+    def incident(self, requests: list[Request]) -> Incident:
+        return Incident(Detection("actor 01", requests, Verdict(False, 0.1, "none", ())))
+
+    def test_counts_blocked_requests_per_closure(self):
+        self.closures.close("/api/orders")
+        self.closures.close("/admin", subtree=True)
+        self.store.beat(CAN_BLOCK)
+        t = self.now + 1
+        requests = [
+            Request("/api/orders", 503, t, "203.0.113.9", enforced="blocked"),
+            Request("/API/orders/?id=1", 503, t + 1, "203.0.113.9", enforced="blocked"),
+            Request("/api/orders", 503, t + 2, "198.51.100.7", enforced="blocked"),
+            Request("/admin/users", 503, t + 3, "203.0.113.9", enforced="blocked"),
+            Request("/api/orders", 503, t + 4, "203.0.113.9"),                     # the app's own 503
+            Request("/api/orders", 503, self.now - 60, "203.0.113.9", enforced="blocked"),  # an earlier closure
+            Request("/static/app.js", 200, t + 5, "198.51.100.7"),
+        ]
+        views = {view.path: view for view in _closed_paths(self.closures, [self.incident(requests)])}
+        self.assertEqual((views["/api/orders"].turned_away, views["/api/orders"].addresses), (3, 2))
+        self.assertEqual((views["/admin"].turned_away, views["/admin"].addresses), (1, 1))
+        self.assertTrue(views["/api/orders"].enforced)
+
+    def test_no_closures_no_store_no_panel(self):
+        self.assertEqual(_closed_paths(self.closures, []), [])
+        self.assertIsNone(_closed_paths(None, []))
+
+
 class TokenTests(unittest.TestCase):
     def test_each_console_mints_its_own_unguessable_token(self):
         def token() -> str:
@@ -170,6 +294,16 @@ class PostureTests(unittest.TestCase):
         self.assertIn("Not enforcing", off)
         self.assertIn("nothing is slowed", off)
 
+    def test_closing_paths_is_stated_separately_from_slowing(self):
+        """An edge that was never told whose word to take for a client's address
+        closes paths but slows nobody — the bar says each on its own."""
+        page = render([], posture=Posture(False, edge_enforcing=False, edge_closing=True))
+        self.assertIn("nothing is slowed", page)
+        self.assertIn("a path you close is answered 503", page)
+        off = render([], posture=Posture(False, edge_enforcing=False, edge_closing=False))
+        self.assertIn("closing a path changes nothing", off)
+        self.assertNotIn("Closing paths", render([], posture=Posture(False)))
+
     def test_a_static_report_has_no_posture_bar(self):
         self.assertNotIn('class="posture"', render([]))
 
@@ -177,18 +311,19 @@ class PostureTests(unittest.TestCase):
 class HeldRowTests(unittest.TestCase):
     """Traffic the edge is holding looks slow, hence harmless; the row says why."""
 
-    def page(self, enforced: bool) -> str:
+    def page(self, enforced: str) -> str:
         requests = [Request(f"/p/{i}", 200, 1_000_000.0 + 8 * i, "203.0.113.9", enforced=enforced)
                     for i in range(4)]
         detection = Detection("actor 07", requests, Verdict(False, 0.3, "none", ()))
         return render([Incident(detection, Response(Stance.OBSERVE, "actor 07", "within bounds"))])
 
     def test_a_held_session_is_labelled(self):
-        self.assertIn('class="held"', self.page(enforced=True))
-        self.assertIn("held by MIRAGE", self.page(enforced=True))
+        self.assertIn('class="held"', self.page(enforced="slow"))
+        self.assertIn("held by MIRAGE", self.page(enforced="refused"))
 
     def test_untouched_traffic_is_not(self):
-        self.assertNotIn('class="held"', self.page(enforced=False))
+        self.assertNotIn('class="held"', self.page(enforced=""))
+        self.assertNotIn('class="held"', self.page(enforced="blocked"))   # turned away, not slowed
 
 
 class SlowStepTests(unittest.TestCase):

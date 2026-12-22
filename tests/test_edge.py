@@ -258,7 +258,7 @@ class ResponseCaptureTests(EdgeCase):
             ("Content-Type", content_type), ("X-Mirage-Origin", "decoy"),
         ]
         response.geturl.return_value = final_url
-        with patch("mirage.edge.urllib.request.urlopen", return_value=response):
+        with patch("mirage.edge._open_upstream", return_value=response):
             return edge.handle(self.request, "GET", {"X-Mirage-Origin": "decoy"}, b"")
 
     def test_upstream_metadata_is_internal_and_content_is_unchanged(self):
@@ -281,7 +281,7 @@ class ResponseCaptureTests(EdgeCase):
         self.assertIsNone(edge.response_capture)
 
     def test_proxy_network_failure_is_not_upstream_evidence(self):
-        with patch("mirage.edge.urllib.request.urlopen", side_effect=urllib.error.URLError("failure")):
+        with patch("mirage.edge._open_upstream", side_effect=urllib.error.URLError("failure")):
             response = self.edge.handle(self.request, "GET", {}, b"")
         self.assertEqual(response.status, 502)
         record, = self.edge.response_capture.snapshot()
@@ -293,7 +293,7 @@ class ResponseCaptureTests(EdgeCase):
         headers["Content-Type"] = "text/plain"
         error = urllib.error.HTTPError("http://upstream.invalid/test", 500, "error",
                                        headers, io.BytesIO(b"server error"))
-        with patch("mirage.edge.urllib.request.urlopen", side_effect=error):
+        with patch("mirage.edge._open_upstream", side_effect=error):
             response = self.edge.handle(self.request, "GET", {}, b"")
         self.assertEqual(response.status, 500)
         self.assertEqual(response.body, b"server error")

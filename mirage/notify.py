@@ -57,6 +57,18 @@ class Notifier:
         for incident in incidents:
             self._maybe_alert(incident)
 
+    def tell(self, message: str, kind: str, **fields: object) -> None:
+        """An alert that is not about one actor: a path was closed, reopened or
+        proposed, the operating mode changed. Same channels, same rule — a
+        failing webhook is logged, never raised."""
+        self._echo(f"ALERT  {message}")
+        payload = {"text": message, "content": message, "kind": kind, **fields}
+        for url in self._webhooks:
+            try:
+                self._post(url, payload)
+            except Exception as error:
+                self._echo(f"notify: webhook {_mask(url)} failed — {error}")
+
     def _maybe_alert(self, incident: Incident) -> None:
         response = incident.response
         if response is None or response.stance < Stance.WARN:

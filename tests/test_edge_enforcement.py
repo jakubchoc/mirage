@@ -224,16 +224,37 @@ class TrustedProxyParsingTests(unittest.TestCase):
 
 
 class CommandLineTests(unittest.TestCase):
-    def test_an_undeclared_edge_is_told_what_is_missing(self):
-        feed, line = _directive_feed(None, disabled=False)
-        self.assertIsNone(feed)
-        self.assertIn("MIRAGE_TRUSTED_PROXIES", line)
-        self.assertTrue(line.startswith("off"))
+    def store(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        store = DirectiveStore(Path(tmp) / "directives.db")
+        self.addCleanup(store.close)
+        return store
+
+    def test_an_undeclared_edge_closes_paths_but_is_told_why_it_will_not_slow(self):
+        feed, lines = _directive_feed(None, disabled=False, open_store=self.store)
+        self.assertIsNotNone(feed)
+        self.assertFalse(feed.slows)
+        self.assertTrue(any("closing paths — on" in line for line in lines))
+        self.assertTrue(any("slowing clients — off" in line and "MIRAGE_TRUSTED_PROXIES" in line
+                            for line in lines))
+
+    def test_a_declared_edge_does_both(self):
+        feed, lines = _directive_feed((), disabled=False, open_store=self.store)
+        self.assertTrue(feed.slows)
+        self.assertTrue(any("slowing clients — on" in line for line in lines))
 
     def test_no_enforce_wins(self):
-        feed, line = _directive_feed((), disabled=True)
+        feed, lines = _directive_feed((), disabled=True, open_store=self.store)
         self.assertIsNone(feed)
-        self.assertIn("--no-enforce", line)
+        self.assertIn("--no-enforce", lines[0])
+
+    def test_an_unavailable_store_turns_enforcement_off_not_the_edge(self):
+        def broken():
+            raise OSError("read-only volume")
+        feed, lines = _directive_feed((), disabled=False, open_store=broken)
+        self.assertIsNone(feed)
+        self.assertIn("unavailable", lines[0])
 
     def test_the_request_log_records_only_our_own_mark(self):
         tmp = tempfile.mkdtemp()

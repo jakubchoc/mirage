@@ -95,6 +95,16 @@ class ApprovalLedger:
     def supervised(self) -> bool:
         return self._mode is Mode.SUPERVISED
 
+    def set_mode(self, mode: Mode) -> None:
+        """Switch at run time (the console's mode buttons). Leaving supervised
+        mode clears the questions that were waiting — nobody is asking any more;
+        decisions already made stand."""
+        with self._lock:
+            self._mode = mode
+            if mode is Mode.AUTO:
+                self._requests = {actor: request for actor, request in self._requests.items()
+                                  if request.state is not State.PENDING}
+
     def clear_for(self, actor: str, stance: Stance, rationale: str, now: float | None = None) -> bool:
         """Is `stance` cleared to take effect for `actor`? In AUTO, always. In
         SUPERVISED, a consequential stance needs an approval: this records a

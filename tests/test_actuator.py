@@ -13,7 +13,7 @@ from mirage.actuator import HOLD_SECONDS, LEAD_IN_SECONDS, Actuator, Enforcement
 from mirage.appmodel import learn
 from mirage.approval import ApprovalLedger, Mode
 from mirage.detector import Signal, Verdict
-from mirage.directives import DirectiveStore, Kind
+from mirage.directives import CAN_BLOCK, CAN_SLOW, MARK_BLOCKED, MARK_SLOW, DirectiveStore, Kind
 from mirage.engine import Detection
 from mirage.fingerprint import Request
 from mirage.incident import Incident
@@ -31,7 +31,7 @@ class Clock:
         return self.now
 
 
-def _requests(src: str, start: float, count: int = 6, enforced: bool = False) -> list[Request]:
+def _requests(src: str, start: float, count: int = 6, enforced: str = "") -> list[Request]:
     return [Request(f"/p/{i}", 404, start + i, src, enforced=enforced) for i in range(count)]
 
 
@@ -43,7 +43,7 @@ def _hostile(src: str = ATTACKER, stance: Stance = Stance.SLOW, start: float = N
     return Incident(detection, Response(stance, actor, "why", delay_seconds=delay))
 
 
-def _benign(src: str, start: float, actor: str = "actor 02", enforced: bool = False) -> Incident:
+def _benign(src: str, start: float, actor: str = "actor 02", enforced: str = "") -> Incident:
     detection = Detection(actor, _requests(src, start, enforced=enforced),
                           Verdict(False, 0.1, "none", ()))
     return Incident(detection, Response(Stance.OBSERVE, actor, "behaves within normal bounds"))
@@ -85,7 +85,10 @@ class IssueTests(ActuatorCase):
         incident = _hostile()
         self.actuator.apply([incident])
         self.assertEqual(self.state(incident), Enforcement.NO_ENFORCER)
-        self.store.beat()
+        self.store.beat(CAN_BLOCK)                      # an edge that only closes paths does not count
+        self.actuator.apply([incident])
+        self.assertEqual(self.state(incident), Enforcement.NO_ENFORCER)
+        self.store.beat(CAN_SLOW)
         self.actuator.apply([incident])
         self.assertEqual(self.state(incident), Enforcement.ENFORCED)
 
@@ -157,9 +160,26 @@ class SharedAddressTests(ActuatorCase):
         """Held requests look slow, hence human. They must not lift the hold."""
         incident = _hostile(start=NOW - 30)
         self.actuator.apply([incident])
-        slowed = _benign(ATTACKER, start=NOW - 10, enforced=True)
+        slowed = _benign(ATTACKER, start=NOW - 10, enforced=MARK_SLOW)
         self.actuator.apply([incident, slowed])
         self.assertEqual(self.held(), {ATTACKER: 8.0})
+
+    def test_knocking_on_a_closed_path_does_not_talk_a_hold_away(self):
+        """A closed path answers at once even for a held client. If those requests
+        counted as normal traffic, he could lift his own hold with them."""
+        incident = _hostile(start=NOW - 30)
+        knocking = _benign(ATTACKER, start=NOW - 10, enforced=MARK_BLOCKED)
+        self.actuator.apply([incident, knocking])
+        self.assertEqual(self.held(), {ATTACKER: 8.0})
+
+    def test_a_neighbour_who_also_met_a_closed_path_still_counts(self):
+        incident = _hostile(start=NOW - 30)
+        requests = _requests(ATTACKER, NOW - 10)
+        requests[2] = Request(requests[2].path, 503, requests[2].timestamp, ATTACKER, enforced=MARK_BLOCKED)
+        neighbour = Incident(Detection("actor 02", requests, Verdict(False, 0.1, "none", ())),
+                             Response(Stance.OBSERVE, "actor 02", "behaves within normal bounds"))
+        self.actuator.apply([incident, neighbour])
+        self.assertEqual(self.state(incident), Enforcement.SHARED_ADDRESS)
 
     def test_a_shared_address_found_later_lifts_the_hold_at_once(self):
         incident = _hostile()

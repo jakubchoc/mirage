@@ -73,6 +73,14 @@ class Analyst:
         self._stance_by_actor: dict[str, str] = {}
         self._lock = threading.Lock()
 
+    def use(self, llm: Llm | None) -> None:
+        """Change the backend at run time (None: the deterministic heuristic).
+        What the previous one wrote is dropped, so the console shows this one's."""
+        with self._lock:
+            self._llm = llm
+            self._cache.clear()
+            self._stance_by_actor.clear()
+
     def assess(self, incident: Incident, campaign: CampaignContext | None = None) -> Assessment:
         """Return the assessment, computing and caching it on first sight."""
         key = _cache_key(incident, campaign)

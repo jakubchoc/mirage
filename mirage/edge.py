@@ -37,8 +37,9 @@ from .actions.gateway import validate_id
 from .actions.blocks import BlockStore
 from .agents.capture import ResponseCapture, ResponseOrigin
 from .detector import classify
-from .directives import DirectiveFeed, normalize_client
+from .directives import MARK_BLOCKED, MARK_REFUSED, MARK_SLOW, DirectiveFeed, normalize_client
 from .fingerprint import Request
+from .paths import canonical, covering, interpretations
 from .response import TARPIT_SECONDS
 from .watermark import Link, WatermarkSet, Watermarker
 
@@ -79,6 +80,25 @@ _DROP_RESPONSE_HEADERS = frozenset(
 )
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A reverse proxy hands a redirect to the client; it never follows one.
+
+    Following it would swallow whatever came with the redirect (the session
+    cookie of a login, most of all) and answer the browser from a URL it never
+    asked for — and it would let any redirect the app can be talked into
+    emitting make this edge fetch an address of the attacker's choosing."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_UPSTREAM = urllib.request.build_opener(_NoRedirect)
+
+
+def _open_upstream(request: urllib.request.Request, timeout: float):
+    return _UPSTREAM.open(request, timeout=timeout)
+
+
 @dataclass
 class Proxied:
     status: int
@@ -117,6 +137,7 @@ class Edge:
     block_store: BlockStore | None = field(default=None, repr=False)
     block_routes: tuple[tuple[str, str], ...] = ()
     _block_routes: dict[str, str] = field(init=False, default_factory=dict, repr=False)
+    _block_canonical: dict[str, str] = field(init=False, default_factory=dict, repr=False)
 
     # Who may tell us a client's address through CF-Connecting-IP.
     #   None  never declared: the header is taken at face value, as it always
@@ -127,6 +148,8 @@ class Edge:
     trusted_proxies: tuple[Network, ...] | None = None
 
     # Decisions made out-of-band (mirage.directives). None: this edge enforces none.
+    # A feed that slows clients needs the declaration above; closing a path does
+    # not — a closure is the same for every client.
     directive_feed: DirectiveFeed | None = field(default=None, repr=False)
     sleep: Callable[[float], None] = field(default=time.sleep, repr=False, compare=False)
     _slowed: dict[str, int] = field(init=False, default_factory=dict, repr=False)
@@ -134,7 +157,8 @@ class Edge:
                                          repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if self.directive_feed is not None and self.trusted_proxies is None:
+        if (self.directive_feed is not None and self.directive_feed.slows
+                and self.trusted_proxies is None):
             raise ValueError("declare trusted proxies before enforcing against client addresses")
         if type(self.block_routes) is not tuple or len(self.block_routes) > 1024:
             raise ValueError("invalid block routes")
@@ -147,25 +171,18 @@ class Edge:
                 raise ValueError("invalid exact block route")
             validate_id(resource)
             self._block_routes[path] = resource
+            folded = canonical(path)
+            if folded in self._block_canonical:
+                raise ValueError("invalid exact block route")
+            self._block_canonical[folded] = resource
         if self.capture_resource is not None:
             validate_id(self.capture_resource)
             self.response_capture = ResponseCapture()
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         request, headers = self._admit(request, headers)
-        path = request["path"]
-        # While an exact-route protection is active, reject ambiguous path
-        # syntax rather than guessing how the upstream router normalizes it.
-        blocked = self.block_store.snapshot() if self._block_routes else frozenset()
-        if blocked.intersection(self._block_routes.values()):
-            if (not path.startswith("/") or "//" in path
-                    or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-" for ch in path)):
-                self._log(request, method, 503)
-                return Proxied(503, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
-                               b"service temporarily unavailable")
-        resource = self._block_routes.get(path)
-        if resource is not None and resource in blocked:
-            self._log(request, method, 503)
+        if self._closed(request["path"]):
+            self._log({**request, "enforced": MARK_BLOCKED}, method, 503)
             return Proxied(503, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
                            b"service temporarily unavailable")
         client = client_address(request)
@@ -175,14 +192,30 @@ class Edge:
         # Hold the request BEFORE it reaches the app, so the slowed client's pace
         # is what the app sees too. Past the in-flight limit, refuse cheaply.
         if not self._enter_tarpit(client):
-            self._log({**request, "enforced": "refused"}, method, 429)
+            self._log({**request, "enforced": MARK_REFUSED}, method, 429)
             return Proxied(429, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
                            b"too many requests")
         try:
             self.sleep(hold)
-            return self._respond({**request, "enforced": "slow"}, method, headers, body)
+            return self._respond({**request, "enforced": MARK_SLOW}, method, headers, body)
         finally:
             self._leave_tarpit(client)
+
+    def _closed(self, raw_path: str) -> bool:
+        """Is this a request for a closed path — under any spelling a router
+        behind us might accept (mirage.paths)? Only a request that reads as the
+        closed path is refused; every other path is untouched. Costs nothing
+        while nothing is closed."""
+        feed = self.directive_feed
+        fed = feed is not None and feed.closing()
+        blocked = self.block_store.snapshot() if self._block_canonical else frozenset()
+        configured = [path for path, resource in self._block_canonical.items() if resource in blocked]
+        if not fed and not configured:
+            return False
+        readings = interpretations(raw_path)
+        if covering(readings, configured, ()) is not None:
+            return True
+        return fed and feed.closed(readings) is not None
 
     def _admit(self, request: dict, headers: dict[str, str]) -> tuple[dict, dict[str, str]]:
         """Settle whose request this is before anything else reads it. Once the
@@ -285,6 +318,20 @@ class Edge:
                 return self._bland()
         return None
 
+    def _response_headers(self, headers) -> list[tuple[str, str]]:
+        """The app's headers for the client. The app sees our upstream address as
+        its own host, so a redirect it addresses to itself absolutely would send
+        the browser to an internal address: such a Location is made relative."""
+        base = self.upstream.rstrip("/")
+        kept = []
+        for name, value in _keep_response_headers(headers):
+            if name.lower() in ("location", "content-location") and value[:len(base)].lower() == base.lower():
+                rest = value[len(base):]
+                if rest == "" or rest[0] in "/?#":
+                    value = rest if rest.startswith("/") else "/" + rest
+            kept.append((name, value))
+        return kept
+
     def _forward(self, method: str, request: dict, headers: dict[str, str], body: bytes) -> Proxied:
         url = self.upstream.rstrip("/") + request["path"]
         if request.get("query"):
@@ -296,11 +343,13 @@ class Edge:
         forwarded["Accept-Encoding"] = "identity"  # we rewrite the body, so never let it arrive compressed
         proxy_request = urllib.request.Request(url, data=body or None, method=method, headers=forwarded)
         try:
-            with urllib.request.urlopen(proxy_request, timeout=_UPSTREAM_TIMEOUT) as response:
-                return Proxied(response.status, _keep_response_headers(response.getheaders()), response.read(),
+            with _open_upstream(proxy_request, _UPSTREAM_TIMEOUT) as response:
+                return Proxied(response.status, self._response_headers(response.getheaders()), response.read(),
                                origin=self._forward_origin(response, proxy_request.full_url))
         except urllib.error.HTTPError as error:
-            return Proxied(error.code, _keep_response_headers(error.headers.items()), error.read(),
+            # Every status the opener does not treat as success arrives here —
+            # 4xx, 5xx, and each redirect, which is passed on as it came.
+            return Proxied(error.code, self._response_headers(error.headers.items()), error.read(),
                            origin=self._forward_origin(error, proxy_request.full_url))
         except (urllib.error.URLError, TimeoutError, OSError):
             return Proxied(502, [("Content-Type", "text/plain; charset=utf-8")], b"bad gateway",
@@ -470,6 +519,18 @@ def _make_handler(edge: Edge) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:
             self._serve("POST")
+
+        def do_PUT(self) -> None:
+            self._serve("PUT")
+
+        def do_PATCH(self) -> None:
+            self._serve("PATCH")
+
+        def do_DELETE(self) -> None:
+            self._serve("DELETE")
+
+        def do_OPTIONS(self) -> None:
+            self._serve("OPTIONS")
 
         def _serve(self, method: str) -> None:
             length = int(self.headers.get("Content-Length") or 0)

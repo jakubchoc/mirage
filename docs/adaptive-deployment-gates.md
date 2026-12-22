@@ -1,9 +1,12 @@
 # Adaptive defense deployment gates
 
 Do not enable autonomous infrastructure actions in production on the basis of
-these components alone. The simulator does not execute actions. Exact edge
-blocks do not establish containment of upstream aliases or alternate routing.
-Ambiguous path rejection can deny legitimate traffic.
+these components alone. The simulator does not execute actions. A path closed
+at the edge (`mirage close`, see the README) is refused under every spelling of
+that path the edge can read (`mirage/paths.py`), but that does not establish
+containment of upstream aliases or alternate routing: a different path that
+reaches the same handler (a rewrite rule, `/api/orders.json`, a versioned copy)
+stays open until it is closed too.
 
 Required before release:
 - Run the full suite on a clean combined branch and review all stacked changes.

@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from .directives import DirectiveStore, Kind, normalize_client
+from .directives import CAN_SLOW, HOLD_MARKS, DirectiveStore, Kind, normalize_client
 from .response import Stance
 
 if TYPE_CHECKING:
@@ -106,7 +106,7 @@ class Actuator:
         thread), never from a request or a console render."""
         now = self._clock()
         try:
-            listening = self._store.enforcer_seen()
+            listening = self._store.enforcer_seen(CAN_SLOW)
         except sqlite3.Error:
             listening = False
         spans = _hostile_spans(incidents)
@@ -204,16 +204,22 @@ def _shared_addresses(incidents: list[Incident], spans: dict[str, _Span],
                       lead_in: float) -> set[str]:
     """Addresses that also show normal traffic worth protecting.
 
-    Evidence is a session judged benign that we did not touch: one containing a
+    Evidence is a session judged benign that we did not slow: one containing a
     request the edge held or refused was shaped by our own hold. Within it, a
     request counts unless it falls in the short lead-in before the attack began,
-    which is most likely the attacker himself arriving."""
+    which is most likely the attacker himself arriving — and unless the edge
+    turned it away from a closed path: that one is answered at once even for a
+    held client, so counting it would let him talk his own hold away by knocking
+    on a closed door. His neighbour's ordinary requests still count."""
     shared: set[str] = set()
     for incident in incidents:
         requests = incident.detection.requests
-        if incident.detection.verdict.is_attacker or any(request.enforced for request in requests):
+        if incident.detection.verdict.is_attacker or any(
+                request.enforced in HOLD_MARKS for request in requests):
             continue
         for request in requests:
+            if request.enforced:
+                continue
             address = normalize_client(request.src)
             span = spans.get(address) if address is not None else None
             if span is None:

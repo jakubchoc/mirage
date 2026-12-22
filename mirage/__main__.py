@@ -11,6 +11,9 @@
     python -m mirage trap <logfile>    serve the decoy surface + console, catch real bites
     python -m mirage watermark <logfile> mint a per-session recon watermark; link recon to exploit
     python -m mirage agentbait <logfile> embed an invisible beacon that an AI agent follows
+    python -m mirage close <path>      close a path at the edge for everyone, for a limited time
+    python -m mirage reopen <path>     reopen it now
+    python -m mirage closures          list what is closed (and --history: what was)
 
 watch is the running defender: it tails the log, keeps a rolling window, and
 serves a self-refreshing console on localhost. scan is the one-shot equivalent
@@ -53,6 +56,9 @@ from .actuator import Actuator
 from .appmodel import learn
 from .brain import Analyst, assess
 from .campaign import context_by_actor
+from .approval import Mode as ApprovalMode
+from .closures import DEFAULT_MINUTES, MAX_MINUTES, Announcer, ClosureRefused, Closures, Outcome
+from .mode import ModeSwitch, OperatingMode, remember_mode, remembered_mode, starting_mode
 from .connectors import (
     FORMATS, GROUP_FIELDS, RECORD_FIELDS, AutoParser,
     field_parser, group_field, parse_fields_arg, parser,
@@ -163,6 +169,26 @@ def main() -> None:
     edge_cmd.add_argument("--capture-resource", default=None,
                           help="opt in to in-memory response metadata using an operator-defined resource ID")
 
+    close_cmd = commands.add_parser("close", help="close a path at the edge: 503 for everyone, for a limited time")
+    close_cmd.add_argument("path", help="the path to close, e.g. /api/orders (no query string)")
+    close_cmd.add_argument("--subtree", action="store_true",
+                           help="also close everything beneath the path (/admin and /admin/…)")
+    close_cmd.add_argument("--minutes", type=float, default=DEFAULT_MINUTES,
+                           help=f"how long it stays closed (default {DEFAULT_MINUTES}, at most {MAX_MINUTES}); "
+                                "closing again extends it")
+    close_cmd.add_argument("--reason", default="closed by the operator (command line)",
+                           help="why — shown in the console and kept in the history")
+    close_cmd.add_argument("--propose", action="store_true",
+                           help="do not close it: file a proposal the operator decides in the console")
+
+    reopen_cmd = commands.add_parser("reopen", help="reopen a closed path now")
+    reopen_cmd.add_argument("path", nargs="?", default=None)
+    reopen_cmd.add_argument("--all", action="store_true", help="reopen every closed path at once")
+
+    closures_cmd = commands.add_parser("closures", help="list the paths closed at the edge right now")
+    closures_cmd.add_argument("--history", action="store_true",
+                              help="also show recent closures, holds, reopenings and expiries")
+
     evidence_cmd = commands.add_parser("evidence", help="build a tamper-evident forensic package per flagged actor")
     evidence_cmd.add_argument("logfile")
     evidence_cmd.add_argument("--out", default="evidence", help="directory for the signed JSON packages")
@@ -194,6 +220,12 @@ def main() -> None:
         _edge(args)
     elif args.command == "evidence":
         _evidence(args)
+    elif args.command == "close":
+        _close(args)
+    elif args.command == "reopen":
+        _reopen(args)
+    elif args.command == "closures":
+        _closures(args)
     else:
         _remember(args)
 
@@ -236,12 +268,25 @@ def _watch(args: argparse.Namespace) -> None:
         kwargs={"from_start": not args.no_replay, "parse": parse},
         daemon=True,
     ).start()
-    verifier = Verifier(verifier_from_env())
+    verifier_llm = verifier_from_env()
+    verifier = Verifier(verifier_llm)
     notifier = notifier_from_env()
+    store = _directive_store()
+    actuator = Actuator(store) if store is not None else None
+    closures = Closures(store) if store is not None else None
+
+    def apply(mode: OperatingMode) -> None:
+        _apply_mode(mode, approvals=approvals, responder=responder, analyst=analyst, verifier=verifier,
+                    llm=llm, verifier_llm=verifier_llm, closures=closures)
+
+    switch = ModeSwitch(starting_mode(_remembered_mode(store), llm is not None),
+                        model_available=llm is not None, apply=apply,
+                        remember=(lambda mode: remember_mode(store, mode)) if store is not None else None)
     threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
-    actuator = _actuator()
     if actuator is not None:
         threading.Thread(target=_enforce, args=(engine, actuator), daemon=True).start()
+    if closures is not None:
+        threading.Thread(target=_announce, args=(Announcer(closures, notifier.tell),), daemon=True).start()
     coordinator = None
     stop_agents = threading.Event()
     if args.adaptive_agents:
@@ -253,19 +298,21 @@ def _watch(args: argparse.Namespace) -> None:
         except ValueError:
             agent_analyst = AgentAnalyst(None, AnalysisBudget())
         coordinator = Coordinator(engine, agent_analyst)
-        threading.Thread(target=_adaptive_loop, args=(coordinator, stop_agents),
+        threading.Thread(target=_adaptive_loop,
+                         args=(coordinator, stop_agents,
+                               lambda: switch.current is not OperatingMode.DETERMINISTIC),
                          daemon=True).start()
     print(f"MIRAGE watching {args.logfile} — console at http://{args.host}:{args.port}")
     print(f"notifications → {notifier.targets}")
-    print(f"brain: {autonomy.value}" + (" — the analyst's call drives the response" if autonomy is Autonomy.AUTONOMOUS else " — the analyst advises, the rule acts"))
-    if approvals.supervised:
-        print("approval mode: SUPERVISED — slow/decoy are held until you approve them in the console")
+    summary = next(choice.summary for choice in switch.choices() if choice.mode is switch.current)
+    print(f"mode: {switch.current.value.upper()} — {summary} (switch it in the console)")
     if actuator is not None:
         print("enforcement: a cleared SLOW is sent to the edge as an expiring directive; "
               "the console shows whether an edge is carrying it out")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
-              llm=llm, verifier=verifier, approvals=approvals, actuator=actuator)
+              llm=llm, verifier=verifier, approvals=approvals, actuator=actuator, closures=closures,
+              switch=switch, notifier=notifier)
     except KeyboardInterrupt:
         pass
     finally:
@@ -274,20 +321,148 @@ def _watch(args: argparse.Namespace) -> None:
             coordinator.close()
 
 
-def _actuator() -> Actuator | None:
+def _directive_store() -> DirectiveStore | None:
     """The link to the edge. Without it MIRAGE still detects, warns and explains;
     it just cannot make a decision felt, and says so rather than failing to start."""
     try:
-        return Actuator(DirectiveStore())
+        return DirectiveStore()
     except (OSError, sqlite3.Error) as error:
         print(f"enforcement: off — the directive store is unavailable ({error})", file=sys.stderr)
         return None
 
 
-def _adaptive_loop(coordinator, stop):
+def _closures_or_exit() -> tuple[DirectiveStore, Closures]:
+    try:
+        store = DirectiveStore()
+    except (OSError, sqlite3.Error) as error:
+        raise SystemExit(f"the directive store is unavailable ({error})") from None
+    return store, Closures(store)
+
+
+def _utc(moment: float) -> str:
+    return time.strftime("%H:%M:%S UTC", time.gmtime(moment))
+
+
+def _describe(closure) -> str:
+    scope = "and everything beneath it" if closure.subtree else "this exact path"
+    return f"{closure.path}  ({scope}) — 503 for everyone until {_utc(closure.until)}"
+
+
+def _enforcement_note(closures: Closures) -> str:
+    if closures.enforced():
+        return "an edge is enforcing it now."
+    return ("WARNING: no MIRAGE edge is reading directives — nothing is closed until one runs "
+            "(python -m mirage edge …).")
+
+
+def _close(args: argparse.Namespace) -> None:
+    store, closures = _closures_or_exit()
+    if args.propose:
+        try:
+            asked = closures.request(args.path, subtree=args.subtree, minutes=args.minutes,
+                                     reason=args.reason, by="command line")
+        except ValueError as error:
+            raise SystemExit(f"not proposed: {error}") from None
+        finally:
+            store.close()
+        print({Outcome.PROPOSED: "proposed — nothing is closed; decide it in the console (Close / Dismiss)",
+               Outcome.CLOSED: "closed — the operator had already approved closing this path",
+               Outcome.OVERRULED: "left alone — the operator reopened or dismissed this path within the last day",
+               Outcome.REFUSED: "refused — too many proposals or closures are open"}[asked.outcome])
+        return
+    try:
+        closure = closures.close(args.path, subtree=args.subtree, minutes=args.minutes, reason=args.reason)
+        note = _enforcement_note(closures)
+    except (ValueError, ClosureRefused) as error:
+        raise SystemExit(f"not closed: {error}") from None
+    finally:
+        store.close()
+    print(f"closed  {_describe(closure)}")
+    print(note)
+    print(f"reopen with: python -m mirage reopen {closure.path}")
+
+
+def _reopen(args: argparse.Namespace) -> None:
+    if not args.all and args.path is None:
+        raise SystemExit("give a path to reopen, or --all")
+    store, closures = _closures_or_exit()
+    try:
+        reason = "reopened by the operator (command line)"
+        lifted = closures.reopen_all(reason) if args.all else closures.reopen(args.path, reason)
+    finally:
+        store.close()
+    if args.all:
+        print(f"reopened {lifted} closure(s)")
+    else:
+        print(f"reopened {args.path}" if lifted else f"{args.path} was not closed")
+
+
+def _closures(args: argparse.Namespace) -> None:
+    store, closures = _closures_or_exit()
+    try:
+        active = closures.active()
+        if not active:
+            print("no path is closed.")
+        for closure in active:
+            print(f"closed  {_describe(closure)}" + (f"  — {closure.reason}" if closure.reason else ""))
+        if active:
+            print(_enforcement_note(closures))
+        for proposal in closures.proposals():
+            what = ("reopened by the operator — an agent will not close it again on its own"
+                    if proposal.state.value == "reopened" else
+                    f"proposed by {proposal.by} — waiting for the operator: {proposal.reason}")
+            print(f"open    {proposal.path}  — {what}")
+        if args.history:
+            print("\nrecent (newest first):")
+            for event in store.history():
+                why = f"  — {event.reason}" if event.reason else ""
+                print(f"  {_utc(event.at)}  {event.action:<8} {event.kind:<13} {event.target}{why}")
+    finally:
+        store.close()
+
+
+def _apply_mode(mode: OperatingMode, *, approvals, responder, analyst, verifier, llm, verifier_llm,
+                closures) -> None:
+    """One switch, set everywhere at once (see mirage.mode):
+
+      deterministic  the rule decides and acts; no model is called; no agent closes a path
+      advisor        the rule proposes with the model's advice beside it; the operator approves
+      autonomous     the model's call drives the response and an agent may close a path
+    """
+    thinking = mode is not OperatingMode.DETERMINISTIC
+    approvals.set_mode(ApprovalMode.SUPERVISED if mode is OperatingMode.ADVISOR else ApprovalMode.AUTO)
+    responder.autonomy = Autonomy.AUTONOMOUS if mode is OperatingMode.AUTONOMOUS else Autonomy.ADVISE
+    analyst.use(llm if thinking else None)
+    verifier.use(verifier_llm if thinking else None)
+    if closures is not None:
+        closures.agent_may_act = mode is OperatingMode.AUTONOMOUS
+
+
+def _remembered_mode(store) -> OperatingMode | None:
+    if store is None:
+        return None
+    try:
+        return remembered_mode(store)
+    except sqlite3.Error:
+        return None
+
+
+def _announce(announcer: Announcer, interval: float = 1.0) -> None:
+    """Tell the operator about every path closed, proposed or reopened — read
+    from the store, so it holds whoever did it and from whichever process."""
+    while True:
+        try:
+            announcer.poll()
+        except Exception:   # the store was briefly unavailable; say it on the next pass
+            pass
+        time.sleep(interval)
+
+
+def _adaptive_loop(coordinator, stop, enabled=lambda: True):
     while not stop.is_set():
         try:
-            coordinator.tick()
+            if enabled():
+                coordinator.tick()
         except Exception:
             # Never log raw traffic or backend exceptions.
             print("Adaptive agent tick failed", file=sys.stderr)
@@ -696,7 +871,8 @@ def _edge(args: argparse.Namespace) -> None:
     print("weaving the agent beacon + a watermarked endpoint into baited responses, served no-store.")
     if args.log:
         print(f"logging requests to {args.log} — `python -m mirage scan {args.log}` shows the fingerprint")
-    print(f"enforcement: {enforcement}")
+    for line in enforcement:
+        print(f"enforcement: {line}")
     try:
         with maintain_retention(watermark_store, retention_days), _enforcing(edge.directive_feed):
             serve_edge(edge, host=args.host, port=args.port)
@@ -744,8 +920,8 @@ def _request_logger(path: str):
             "path": full_path,
             "status": request.get("status", 0),
             "ua": request.get("ua", ""),
-            # Set by the edge itself, never from the request: it held ("slow")
-            # or refused ("refused") this one on a directive.
+            # Set by the edge itself, never from the request: on a directive it held
+            # this one ("slow"), refused it ("refused"), or the path was closed ("blocked").
             **({"enforced": request["enforced"]} if request.get("enforced") else {}),
         }) + "\n")
 
@@ -756,22 +932,29 @@ def _enforcing(feed: DirectiveFeed | None):
     return following(feed) if feed is not None else contextlib.nullcontext()
 
 
-def _directive_feed(trusted, disabled: bool) -> tuple[DirectiveFeed | None, str]:
-    """The edge's read side of the console's decisions, and one line saying
-    whether it will act on them — and if not, exactly what is missing."""
+def _directive_feed(trusted, disabled: bool,
+                    open_store=DirectiveStore) -> tuple[DirectiveFeed | None, list[str]]:
+    """The edge's read side of the console's decisions, and a line per kind of
+    decision saying whether it will act on it — and if not, exactly what is missing.
+
+    Closing a path needs nothing more than the shared file. Slowing a client
+    needs to know who the client is, so it also needs the trust declaration."""
     if disabled:
-        return None, "off (--no-enforce)"
-    if trusted is None:
-        return None, (f"off — the edge will not act against a client address until it is told who may "
-                      f"set CF-Connecting-IP. Set {ENV_TRUSTED_PROXIES} to the proxy in front of it "
-                      f"(addresses or CIDR ranges), or to 'none' if clients connect directly")
+        return None, ["off (--no-enforce)"]
     try:
-        feed = DirectiveFeed(DirectiveStore())
+        store = open_store()
     except (OSError, sqlite3.Error) as error:
-        return None, f"off — the directive store is unavailable ({error})"
-    source = ("the connection itself (CF-Connecting-IP is ignored)" if not trusted else
-              "CF-Connecting-IP when sent by " + ", ".join(str(network) for network in trusted))
-    return feed, f"on — holding the clients the console decides to slow; client address from {source}"
+        return None, [f"off — the directive store is unavailable ({error})"]
+    lines = ["closing paths — on (python -m mirage close <path>, or the console)"]
+    if trusted is None:
+        lines.append(f"slowing clients — off: the edge will not act against a client address until it "
+                     f"is told who may set CF-Connecting-IP. Set {ENV_TRUSTED_PROXIES} to the proxy in "
+                     f"front of it (addresses or CIDR ranges), or to 'none' if clients connect directly")
+    else:
+        source = ("the connection itself (CF-Connecting-IP is ignored)" if not trusted else
+                  "CF-Connecting-IP when sent by " + ", ".join(str(network) for network in trusted))
+        lines.append(f"slowing clients — on; client address from {source}")
+    return DirectiveFeed(store, slows=trusted is not None), lines
 
 
 def _enforce(engine: Engine, actuator: Actuator, interval: float = 2.0) -> None:

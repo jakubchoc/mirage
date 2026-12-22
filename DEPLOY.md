@@ -40,6 +40,25 @@ mints decoys and watermarks — keep it, losing it rotates every mark) and
 See [installation key protection](docs/installation-key.md) for permissions,
 shared-volume behavior and recovery guidance.
 
+### The edge is in the data path
+
+Everything MIRAGE does to traffic — marks, holds, closed paths — it does in the
+edge, so the edge has to be the only way to your app: Cloudflare (or your
+balancer) points at the edge, and the app accepts connections from the edge
+alone. An app that is also reachable directly is not defended by any of it.
+
+What the edge passes through, and what it does not:
+
+- `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`, with their bodies.
+- Redirects go back to the browser exactly as your app sent them, cookies
+  included. The edge never follows one itself — so a redirect your app can be
+  talked into emitting cannot make the edge fetch some other address. A redirect
+  your app addresses to its own internal URL is made relative.
+- Responses are read whole before they are sent on. WebSockets, server-sent
+  events and other long-lived streams do not pass; route those around the edge.
+- If the edge is down, the site is down. It restarts on its own under compose
+  (`restart: unless-stopped`); the console can be down without affecting traffic.
+
 ### Settings
 
 Every variable is in `.env.example` with a comment; this is the summary.
@@ -56,8 +75,8 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_LLM_TEMPERATURE` | sampling temperature | endpoint default |
 | `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the false-positive verifier on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
 | `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
-| `MIRAGE_AUTONOMY` | `autonomous` lets the analyst's call drive the response; `advise` lets the rule decide and the brain only annotate | `advise` |
-| `MIRAGE_APPROVAL` | `supervised` holds slow/decoy for your approval in the console; `auto` acts on its own | `auto` |
+| `MIRAGE_MODE` | the mode a fresh console starts in: `deterministic` (rules only), `advisor` (AI advises, you approve) or `autonomous` (AI acts; needs a model). The console's own switch overrides it and is remembered | `advisor` with a model, `deterministic` without |
+| `MIRAGE_AUTONOMY` / `MIRAGE_APPROVAL` | older way to pick the starting mode, read only when `MIRAGE_MODE` is unset: `autonomous` (without `supervised`) starts Autonomous, `supervised` starts Advisor | `advise` / `auto` |
 | `MIRAGE_TRUSTED_PROXIES` | who may set `CF-Connecting-IP`: the addresses/CIDR ranges of the proxy in front of the edge, or `none` if clients connect directly. Until set, the edge slows nobody | unset (enforcement off) |
 | `MIRAGE_CONSOLE_HOSTS` | extra host names the console answers to, comma-separated (it always answers to `127.0.0.1`, `localhost`, `[::1]`) | unset |
 
@@ -69,13 +88,15 @@ not delete request logs, agent beacon mappings, or signed evidence packages,
 and does not automatically shrink the SQLite file. Standalone commands do not
 schedule cleanup.
 
-**The brain's gear selector** is these two knobs together. `advise` + `auto` is
-the default (the rule acts autonomously, the analyst advises). Turn `MIRAGE_AUTONOMY`
-to `autonomous` to let the brain's call drive; add `MIRAGE_APPROVAL=supervised`
-to keep a human in the loop on every consequential (slow/decoy) move. Whatever
-the gear, the deterministic safety floor never moves — the brain can de-escalate
-freely but can never escalate past a confidently-hostile verdict, so a marginal
-signal is never tarpitted or routed to a decoy on the model's say-so alone.
+**The mode switch** lives in the console: Deterministic, Advisor and Autonomous
+at the top of every page, the active one marked. Advisor holds every
+consequential move (slow, decoy, closing a path) for your button; Autonomous
+acts and tells you; Deterministic asks no model and lets only the rule act.
+`MIRAGE_MODE` only chooses where a fresh console starts. Whatever the mode, the
+deterministic safety floor never moves — a model can de-escalate freely but can
+never escalate past a confidently-hostile verdict, so a marginal signal is never
+tarpitted or routed to a decoy on a model's say-so alone. See
+[`docs/architecture.md`](docs/architecture.md).
 
 The LLM backend is shared: the **edge** uses it to write believable decoy
 content, the **console** uses it for the analyst and the verifier, and the
@@ -85,6 +106,61 @@ via `host.docker.internal`, e.g. `MIRAGE_LLM_BASE=http://host.docker.internal:12
 
 With no LLM configured MIRAGE still runs end to end — decoys, the analyst and the
 verifier fall back to deterministic output.
+
+## Behind nginx (the usual setup)
+
+Most servers already have nginx in front of the app. It stays. MIRAGE goes
+between nginx and the app, and the only change to nginx is where `proxy_pass`
+points:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name shop.example;
+    # ... your TLS and everything else, unchanged ...
+
+    # Behind Cloudflare: let nginx learn the visitor's address from Cloudflare only.
+    # set_real_ip_from 173.245.48.0/20;      # one line per Cloudflare range
+    # real_ip_header   CF-Connecting-IP;
+
+    location /static/ { alias /srv/shop/static/; }   # nginx keeps serving what it served
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;                  # was: your app. Now: the MIRAGE edge
+        proxy_set_header Host $host;
+        proxy_set_header CF-Connecting-IP $remote_addr;    # the one address the edge will believe
+    }
+}
+```
+
+```bash
+export MIRAGE_TRUSTED_PROXIES=127.0.0.1    # nginx, and only nginx, may name the client
+python -m mirage edge --upstream http://127.0.0.1:3000 --host 127.0.0.1 --port 8080 --log requests.jsonl
+python -m mirage watch requests.jsonl --group-by ip
+```
+
+Three rules make this safe:
+
+1. **nginx always sets `CF-Connecting-IP` itself** (`proxy_set_header` overwrites
+   whatever a client sent), and `MIRAGE_TRUSTED_PROXIES` lists only the address
+   nginx connects from. That is what lets the edge slow one attacker and nobody
+   else. Closing a path does not depend on it.
+2. **The edge listens where only nginx can reach it** — loopback (`--host
+   127.0.0.1`) or a private interface. Anyone who can connect to the edge from a
+   trusted address can claim any client address.
+3. **The app accepts connections from the edge alone.**
+
+MIRAGE needs nothing else from nginx: no access to its configuration, no right
+to reload it, no credentials. What nginx answers by itself — the `/static/`
+location above, any other upstream — never reaches the edge, so MIRAGE neither
+sees it nor can close it.
+
+What was tested (nginx 1.30, edge and app on one machine, localhost): a closed
+path was refused through nginx under five spellings while other paths and the
+nginx-served static file kept working; reopening took effect; a slowed address
+was held while another was not; the edge logged the address nginx reported. Not
+tested end to end: Cloudflare in front of nginx in front of the edge, TLS between
+the hops, HTTP/2 to the upstream.
 
 ## Enforcement: when the edge slows a client
 
@@ -124,7 +200,38 @@ Three things keep a hold narrow, and the console names whichever applied:
 
 `python -m mirage edge --no-enforce` disables enforcement regardless.
 
-The console's Approve/Decline accept a post only from the console's own page:
+## Closing a path at the edge
+
+When a hole is being used, take the path away until the app is fixed:
+
+```bash
+docker compose exec console python -m mirage close /api/orders --minutes 30 --reason "SQL injection in ?id"
+docker compose exec console python -m mirage closures --history
+docker compose exec console python -m mirage reopen /api/orders
+```
+
+The edge answers that path with `503` for everyone within about half a second, under any
+spelling of it (`/api/orders/`, `/API/orders`, `/%61pi/orders`, …), and leaves
+every other path alone. Add `--subtree` to close a path and everything beneath
+it. A closure lasts at most an hour (closing again extends it), at most 16 paths
+can be closed at once, and the root cannot be closed. The console lists what is
+closed, whether an edge is enforcing it, what it has turned away, and offers
+**Reopen now** (and **Reopen all**); reopening takes effect just as fast.
+
+Every closure is announced when it is made (terminal, and `MIRAGE_NOTIFY_WEBHOOK`),
+whoever made it. Outside Autonomous mode nothing but you closes a path: a request
+from anything else (`close --propose` today) appears in the console as a proposal
+with **Close it** and **Dismiss**. A path you reopened is not closed again by an
+agent for a day, and stays listed with **Close again**.
+
+Closing a path needs no `MIRAGE_TRUSTED_PROXIES`: it is the same for every
+client. It does need the edge and the console to share `directives.db` (the
+`mirage-secret` volume in the compose file), and it covers only traffic that
+passes through the edge. It does not close a *different* path that reaches the
+same code (a rewrite rule, `/api/orders.json`) — close that one too.
+
+The console's buttons (Approve/Decline, the mode switch, Close it/Dismiss, Reopen)
+accept a post only from the console's own page:
 the request must be addressed to one of the console's host names, carry the
 page's token, and — when a browser sends one — an `Origin` that is the console
 itself. If you reach the console under another name (an SSH tunnel to a

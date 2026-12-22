@@ -70,10 +70,12 @@ class Request:
     timestamp: float
     src: str = ""        # client address, carried for display/grouping only — never read by any feature below (the fingerprint stays identity-blind)
     event_id: int | None = field(default=None, compare=False, repr=False)
-    # The edge held or refused this request on a directive, so its timing and
-    # status are partly our doing. No feature reads it; the actuator does, so
-    # that it never mistakes the effect of its own hold for the client's behavior.
-    enforced: bool = field(default=False, compare=False, repr=False)
+    # The edge's own mark on a request it acted on (directives.MARKS): held or
+    # refused on a slow directive, or blocked on a closed path — so its timing or
+    # status is partly our doing. No feature reads it; the actuator and the
+    # console do, so that MIRAGE never mistakes its own effect for the client's
+    # behavior, and can count what a closure turned away.
+    enforced: str = field(default="", compare=False, repr=False)
 
 
 def extract_features(requests: list[Request]) -> Vector:

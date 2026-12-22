@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from .actuator import Enforcement
+from .closures import State as ProposalState
+from .directives import HOLD_MARKS
 from .campaign import correlate, labels_by_actor
 from .fingerprint import SENSITIVE_PATH, Request
 from .incident import Incident
@@ -36,14 +38,19 @@ if TYPE_CHECKING:
 
 _COLUMNS = 9
 
+# (title, icon, href) — href None: not built yet.
 _NAV = (
-    ("Defense", (("Detections", "shield-alert", True), ("App model", "globe", False))),
-    ("System", (("Models", "brain", False), ("Settings", "settings-2", False))),
+    ("Defense", (("Detections", "shield-alert", "/"), ("Vulnerabilities", "shield-x", "/vulnerabilities"),
+                 ("App model", "globe", None))),
+    ("System", (("Models", "brain", None), ("Settings", "settings-2", None))),
 )
 
 # Lucide icon inner paths (viewBox 0 0 24 24, stroke) — the same icons ARTEX
 # imports from lucide-react, inlined so the console has no dependencies.
 _ICONS = {
+    "shield-x": '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6'
+                'a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5'
+                'a1 1 0 0 1 1 1z"/><path d="m14.5 9.5-5 5"/><path d="m9.5 9.5 5 5"/>',
     "shield-alert": '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6'
                     'a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5'
                     'a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
@@ -58,6 +65,17 @@ _ICONS = {
     "settings-2": '<path d="M20 7h-9"/><path d="M14 17H5"/>'
                   '<circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
     "chevron": '<path d="m9 18 6-6-6-6"/>',
+    "shield": '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6'
+              'a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5'
+              'a1 1 0 0 1 1 1z"/>',
+    "list-checks": '<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/>'
+                   '<path d="M13 12h8"/><path d="M13 18h8"/>',
+    "user-check": '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>'
+                  '<polyline points="16 11 18 13 22 9"/>',
+    "zap": '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    "lock": '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    "clock": '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+    "rotate-ccw": '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
     "search": '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
     "crosshair": '<circle cx="12" cy="12" r="10"/><line x1="22" x2="18" y1="12" y2="12"/>'
                  '<line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/>'
@@ -83,7 +101,23 @@ class Posture:
     """How this running MIRAGE is set to act — shown at the top of the console in
     words the operator can check against what he then sees happen."""
     supervised: bool                      # False: acts on its own; True: asks first
-    edge_enforcing: bool | None = None    # None: not known yet
+    edge_enforcing: bool | None = None    # an edge is slowing clients; None: not known yet
+    edge_closing: bool | None = None      # an edge is closing paths; None: not known
+    mode: str | None = None               # the operating mode (mirage.mode), when it is switchable here
+    choices: tuple = ()                   # mirage.mode.Choice for each mode, in order
+
+
+@dataclass(frozen=True)
+class ClosedPath:
+    """One path the edge is answering with 503 for everyone — and what that did."""
+    path: str
+    subtree: bool
+    reason: str
+    since: float
+    until: float
+    enforced: bool        # an edge is reading directives right now
+    turned_away: int = 0  # requests refused on it since it was closed (in the window)
+    addresses: int = 0    # ... from this many client addresses
 
 
 def render(incidents: list[Incident], refresh_seconds: int = 0,
@@ -93,7 +127,8 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
            verifications: dict[str, Verification] | None = None,
            live: bool = False, approvals: list | None = None,
            enforcement: dict[str, Outcome] | None = None, csrf_token: str = "",
-           posture: Posture | None = None) -> str:
+           posture: Posture | None = None, closed: list[ClosedPath] | None = None,
+           proposals: list | None = None) -> str:
     assessments = assessments or {}
     enforcement = enforcement or {}
     evidence = evidence or {}
@@ -112,16 +147,275 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
         for index, incident in enumerate(incidents)
     ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
-    return _PAGE.format(refresh=refresh, nav=_nav(), flagged=flagged, total=len(incidents),
-                        campaigns=_campaign_pill(campaigns), rows=rows,
-                        approvals=_approvals_banner(approvals or [], csrf_token),
-                        posture=_posture_bar(posture))
+    waiting = len(closed or []) + len(proposals or [])
+    body = _DETECTIONS.format(
+        rows=rows, approvals=_approvals_banner(approvals or [], csrf_token),
+        posture=_posture_bar(posture, csrf_token),
+        proposals=_proposals_panel(proposals or [], csrf_token),
+        closures=_closures_panel(closed or [], csrf_token))
+    return _PAGE.format(
+        refresh=refresh, nav=_nav("Detections", live, {"Vulnerabilities": waiting}),
+        title="Detections", tagline="Behavior → verdict → graded response → decoy intel → analyst.",
+        toolbar=f'{_campaign_pill(campaigns)}<span class="count"><b>{flagged}</b> / {len(incidents)} flagged</span>',
+        body=body)
 
 
-def _posture_bar(posture: Posture | None) -> str:
+@dataclass(frozen=True)
+class Probe:
+    """One hostile actor seen on a path — how the hole was found."""
+    actor: str
+    source: str
+    mode: str
+    requests: int
+    first: float
+    last: float
+    samples: tuple[str, ...] = ()
+    statuses: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One path that is closed, proposed for closing, reopened, or was closed earlier."""
+    path: str
+    subtree: bool
+    status: str                 # closed | proposed | reopened | earlier
+    reason: str = ""
+    by: str = ""
+    since: float = 0.0
+    until: float = 0.0
+    enforced: bool = False
+    turned_away: int = 0
+    addresses: int = 0
+    proposal_id: str = ""
+    minutes: float = 0.0
+    last_event: str = ""        # earlier: "expired" | "revoked"
+    probes: tuple[Probe, ...] = ()
+    fix: tuple[str, ...] = ()
+    references: tuple[tuple[str, str], ...] = ()   # (label, url)
+
+
+def render_vulnerabilities(findings: list[Finding], csrf_token: str = "",
+                           posture: Posture | None = None, refresh_seconds: int = 0) -> str:
+    """The paths MIRAGE closed or wants closed: what, why, how it was found, what
+    the closure did, how to fix it — and the button that undoes or decides it."""
+    live = [finding for finding in findings if finding.status != "earlier"]
+    earlier = [finding for finding in findings if finding.status == "earlier"]
+    cards = "".join(_finding(finding, csrf_token) for finding in live) or (
+        '<div class="vuln-empty">Nothing is closed and nothing is proposed. A path appears here when '
+        'you close one (<code>python -m mirage close &lt;path&gt;</code>) or an agent asks to.</div>')
+    if earlier:
+        cards += ('<div class="vuln-section">Earlier</div>'
+                  + "".join(_finding(finding, csrf_token) for finding in earlier))
+    refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
+    return _PAGE.format(
+        refresh=refresh, nav=_nav("Vulnerabilities", True, {"Vulnerabilities": len(live)}),
+        title="Vulnerabilities",
+        tagline="Paths closed or proposed for closing — how each was found, and how to fix it.",
+        toolbar=f'<span class="count"><b>{len(live)}</b> open matter(s)</span>',
+        body=(f'<div class="wrap">{_posture_bar(posture, csrf_token, switchable=False)}'
+              f'{_stats(findings)}{cards}</div>'))
+
+
+def _stats(findings: list[Finding]) -> str:
+    """The page at a glance: how many paths are closed, wait on the operator,
+    were reopened by him, or are history."""
+    count = lambda status: sum(finding.status == status for finding in findings)
+    cells = (("Closed now", count("closed"), "lock", ""), ("Waiting for you", count("proposed"), "clock", "amber"),
+             ("Reopened by you", count("reopened"), "rotate-ccw", ""), ("Earlier", count("earlier"), "file-text", ""))
+    return '<div class="stats">' + "".join(
+        f'<div class="stat {tone if value else ""}"><div class="stat-label">{label}</div>'
+        f'<div class="stat-value">{_icon(icon)}<span>{value}</span></div></div>'
+        for label, value, icon, tone in cells) + '</div>'
+
+
+_VULN_STATE = {"closed": "Closed", "proposed": "Proposed — waiting for you",
+               "reopened": "Reopened by you", "earlier": "Open again"}
+_BACK_VULN = '<input type="hidden" name="back" value="/vulnerabilities">'
+
+
+def _finding(finding: Finding, csrf_token: str) -> str:
+    scope = " and everything beneath it" if finding.subtree else ""
+    token = f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
+    proposal = f'<input type="hidden" name="id" value="{html.escape(finding.proposal_id, quote=True)}">'
+    if finding.status == "closed":
+        if finding.enforced:
+            state = (f'<span class="badge closed">Closed</span><span class="vuln-until">until '
+                     f'{_clock(finding.until)} UTC · enforced by the edge</span>')
+        else:
+            state = (f'<span class="badge pending">Not in effect</span><span class="vuln-until">closed until '
+                     f'{_clock(finding.until)} UTC · NOT enforced: no edge is reading directives</span>')
+        buttons = (f'<form method="post" action="/reopen">{token}{_BACK_VULN}'
+                   f'<input type="hidden" name="path" value="{html.escape(finding.path, quote=True)}">'
+                   f'<button>{_icon("rotate-ccw")}Reopen now</button></form>')
+    elif finding.status in ("proposed", "reopened"):
+        tone = "pending" if finding.status == "proposed" else "neutral"
+        state = f'<span class="badge {tone}">{_VULN_STATE[finding.status]}</span>'
+        verb = "Close it" if finding.status == "proposed" else "Close again"
+        buttons = (f'<form method="post">{token}{_BACK_VULN}{proposal}'
+                   f'<button class="ok" formaction="/closures/accept">{verb} '
+                   f'({finding.minutes:g} min)</button>'
+                   f'<button formaction="/closures/dismiss">Dismiss</button></form>')
+    else:
+        state = (f'<span class="vuln-until">Open again — {html.escape(finding.last_event)} at '
+                 f'{_clock(finding.since)} UTC</span>')
+        buttons = ""
+    why = html.escape(finding.reason) if finding.reason else "no reason was given"
+    if finding.by:
+        why += f' <span class="vuln-by">— {html.escape(finding.by)}</span>'
+    rows = [("Why", why), ("How it was found", _probes(finding.probes))]
+    if finding.status == "closed":
+        effect = (f"turned away {finding.turned_away} request(s) from {finding.addresses} address(es) "
+                  f"since {_clock(finding.since)} UTC" if finding.turned_away else
+                  f"nothing has asked for it since {_clock(finding.since)} UTC")
+        if not finding.enforced:
+            effect = "nothing — this path is still open until a MIRAGE edge is running"
+        rows.append(("What the closure did", effect))
+    elif finding.status == "proposed":
+        rows.append(("What will happen", f"nothing until you decide. Close it and the edge answers this "
+                                         f"path with 503 for everyone for {finding.minutes:g} minutes; "
+                                         f"you can reopen it at once."))
+    elif finding.status == "reopened":
+        rows.append(("What will happen", "nothing. An agent will not close this path again on its own "
+                                         "for a day; it can only ask."))
+    if finding.status != "earlier":
+        fixes = "".join(f"<li>{html.escape(line)}</li>" for line in finding.fix)
+        refs = " ".join(f'<a class="ref" href="{html.escape(url, quote=True)}" rel="noreferrer">'
+                        f'{html.escape(label)}</a>' for label, url in finding.references)
+        rows.append(("Suggested fix", f'<ul>{fixes}</ul>{refs}<div class="vuln-note">Rule-based suggestion '
+                                      f'from what was observed — not an analysis of your code.</div>'))
+    body = "".join(f"<dt>{name}</dt><dd>{value}</dd>" for name, value in rows)
+    return (f'<div class="vuln {finding.status}"><div class="vuln-head">'
+            f'<code>{html.escape(finding.path)}</code>'
+            f'{f"""<span class="vuln-scope">{scope}</span>""" if scope else ""}'
+            f'{state}{buttons}</div><dl>{body}</dl></div>')
+
+
+def _probes(probes: tuple[Probe, ...]) -> str:
+    if not probes:
+        return "No hostile request on this path is in the current window."
+    items = []
+    for probe in probes:
+        source = f" from {html.escape(probe.source)}" if probe.source else ""
+        statuses = ", ".join(str(status) for status in probe.statuses) or "—"
+        samples = "".join(f"<code>{html.escape(sample)}</code>" for sample in probe.samples)
+        items.append(
+            f"<li><b>{html.escape(probe.actor)}</b>{source} — {html.escape(probe.mode)}, "
+            f"{probe.requests} request(s) {_clock(probe.first)}–{_clock(probe.last)} UTC; "
+            f"the app answered {statuses}<div class=\"vuln-samples\">{samples}</div></li>")
+    return f"<ul>{''.join(items)}</ul>"
+
+
+def _proposals_panel(proposals: list, csrf_token: str = "") -> str:
+    """What waits on the operator about a path: an agent asked to close it, or he
+    reopened it and can close it again. The only way to close a path from here."""
+    if not proposals:
+        return ""
+    rows = []
+    for proposal in proposals:
+        scope = " and everything beneath it" if proposal.subtree else ""
+        if proposal.state is ProposalState.REOPENED:
+            text = (f'<code>{html.escape(proposal.path)}</code>{scope} — you reopened it at '
+                    f'{_clock(proposal.since)} UTC. An agent will not close it again on its own.')
+            verb, badge = "Close again", '<span class="badge neutral">Reopened</span>'
+        else:
+            text = (f'<code>{html.escape(proposal.path)}</code>{scope} — <b>{html.escape(proposal.by)}</b> '
+                    f'proposes closing it: {html.escape(proposal.reason or "no reason given")}. '
+                    f'<span class="clos-effect">Nothing is closed until you press Close.</span>')
+            verb, badge = "Close it", '<span class="badge pending">Pending</span>'
+        rows.append(
+            f'<form method="post" class="clos">'
+            f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
+            f'<input type="hidden" name="id" value="{html.escape(proposal.id, quote=True)}">'
+            f'{badge}<span class="clos-txt">{text}</span>'
+            f'<button class="ok" formaction="/closures/accept">{verb} ({proposal.minutes:g} min)</button>'
+            f'<button formaction="/closures/dismiss">Dismiss</button></form>')
+    return (f'<div class="closures proposals"><div class="clos-head">{_icon("clock")}<span>Proposed closures '
+            f'({len(proposals)})</span></div>{"".join(rows)}</div>')
+
+
+def _closures_panel(closed: list[ClosedPath], csrf_token: str = "") -> str:
+    """Every path MIRAGE is keeping closed: what, why, until when, whether an
+    edge is really doing it, what it has turned away — and the way back."""
+    if not closed:
+        return ""
+    rows = "".join(_closure_row(entry, csrf_token) for entry in closed)
+    everything = ""
+    if len(closed) > 1:
+        everything = (f'<form method="post" action="/reopen-all" class="clos-all">'
+                      f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
+                      f'<button>{_icon("rotate-ccw")}Reopen all</button></form>')
+    return (f'<div class="closures"><div class="clos-head">{_icon("lock")}<span>Closed paths '
+            f'({len(closed)})</span>{everything}</div>'
+            f'{rows}</div>')
+
+
+def _closure_row(entry: ClosedPath, csrf_token: str) -> str:
+    scope = " and everything beneath it" if entry.subtree else ""
+    if entry.enforced:
+        state = '<span class="clos-state on">Enforced by the edge</span>'
+        effect = (f'turned away {entry.turned_away} request(s) from {entry.addresses} address(es) '
+                  f'since {_clock(entry.since)}' if entry.turned_away else
+                  f'nothing has asked for it since {_clock(entry.since)}')
+    else:
+        state = '<span class="clos-state off">Not enforced</span>'
+        effect = "no MIRAGE edge is reading directives, so this path is still open"
+    reason = f' · {html.escape(entry.reason)}' if entry.reason else ""
+    return (
+        f'<form method="post" action="/reopen" class="clos">'
+        f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
+        f'<input type="hidden" name="path" value="{html.escape(entry.path, quote=True)}">'
+        f'<span class="clos-txt"><code>{html.escape(entry.path)}</code>{scope} — answered 503 for '
+        f'everyone until {_clock(entry.until)} UTC{reason}'
+        f'<span class="clos-effect">{effect}</span></span>'
+        f'{state}<button>{_icon("rotate-ccw")}Reopen now</button></form>')
+
+
+_MODE_ICONS = {"deterministic": "list-checks", "advisor": "user-check", "autonomous": "zap"}
+
+
+def _mode_switch(posture: Posture, csrf_token: str) -> str:
+    """Three modes, one of them active — each says what MIRAGE does in it, and
+    the other two carry the button that turns them on."""
+    cards = []
+    for choice in posture.choices:
+        value = choice.mode.value
+        active = value == posture.mode
+        if active:
+            control = '<span class="badge ok">Active</span>'
+        else:
+            locked = "" if choice.available else " disabled"
+            control = f'<button name="mode" value="{value}"{locked}>Turn on</button>'
+        note = (f'<span class="mode-off">{html.escape(choice.why_not)}</span>'
+                if not choice.available and not active else "")
+        cards.append(
+            f'<div class="mode-card{" current" if active else ""}" data-mode="{value}">'
+            f'<div class="mode-top"><span class="mode-name">{_icon(_MODE_ICONS.get(value, "settings-2"))}'
+            f'{html.escape(choice.label)}</span>{control}</div>'
+            f'<p>{html.escape(choice.summary)}</p>{note}</div>')
+    return (f'<form method="post" action="/mode" class="modes">'
+            f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
+            f'{"".join(cards)}</form>')
+
+
+def _mode_line(posture: Posture) -> str:
+    """On a page that is not the switch: which mode is on, and where to change it."""
+    for choice in posture.choices:
+        if choice.mode.value == posture.mode:
+            return (f'<div class="posture-item is"><span class="posture-key">Operating mode</span>'
+                    f'<b>{html.escape(choice.label)}</b>'
+                    f'<span class="posture-what">{html.escape(choice.summary)}</span>'
+                    f'<a class="posture-link" href="/">Change</a></div>')
+    return ""
+
+
+def _posture_bar(posture: Posture | None, csrf_token: str = "", switchable: bool = True) -> str:
     """The standing answer to "what will MIRAGE do, and will it ask me first?"."""
     if posture is None:
         return ""
+    if posture.choices:
+        if switchable:
+            return _mode_switch(posture, csrf_token) + _edge_bar(posture)
+        return _edge_bar(posture, [_mode_line(posture)])
     if posture.supervised:
         mode = ("ask", "Asks you first",
                 "slowing or decoying an attacker waits for your Approve; until then he sees no change",
@@ -131,20 +425,35 @@ def _posture_bar(posture: Posture | None) -> str:
                 "a confirmed attacker is slowed and decoyed without asking you",
                 "MIRAGE_APPROVAL=auto")
     items = [_posture_item("Response mode", *mode)]
+    return _edge_bar(posture, items)
+
+
+def _edge_bar(posture: Posture, items: list[str] | None = None) -> str:
+    """Whether an edge is really carrying decisions out — said per kind of decision."""
+    items = list(items or [])
     if posture.edge_enforcing is True:
-        items.append(_posture_item("Edge", "on", "Connected",
+        items.append(_posture_item("Slowing attackers", "on", "Connected",
                                    "a decided slow-down is carried out on the attacker's requests"))
     elif posture.edge_enforcing is False:
-        items.append(_posture_item("Edge", "off", "Not enforcing",
+        items.append(_posture_item("Slowing attackers", "off", "Not enforcing",
                                    "decisions are shown here, but nothing is slowed",
                                    "MIRAGE_TRUSTED_PROXIES"))
-    return f'<div class="posture">{"".join(items)}</div>'
+    if posture.edge_closing is True:
+        items.append(_posture_item("Closing paths", "on", "Connected",
+                                   "a path you close is answered 503 by the edge, for everyone, until it "
+                                   "expires or you reopen it",
+                                   "python -m mirage close <path>"))
+    elif posture.edge_closing is False:
+        items.append(_posture_item("Closing paths", "off", "Not enforcing",
+                                   "no MIRAGE edge is reading directives, so closing a path changes nothing",
+                                   "python -m mirage edge"))
+    return f'<div class="posture">{"".join(items)}</div>' if items else ""
 
 
 def _posture_item(key: str, kind: str, state: str, meaning: str, setting: str = "") -> str:
     setting = f' <code>{html.escape(setting)}</code>' if setting else ""
     return (f'<div class="posture-item {kind}"><span class="posture-key">{html.escape(key)}</span>'
-            f'<b>{html.escape(state)}</b><span class="posture-what">— {html.escape(meaning)}{setting}</span></div>')
+            f'<b>{html.escape(state)}</b><span class="posture-what">{html.escape(meaning)}{setting}</span></div>')
 
 
 def _approvals_banner(pending: list, csrf_token: str = "") -> str:
@@ -156,6 +465,7 @@ def _approvals_banner(pending: list, csrf_token: str = "") -> str:
     cards = "".join(
         f'<form method="post" class="appr">'
         f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
+        f'<span class="badge pending">Pending</span>'
         f'<span class="appr-txt"><b>{html.escape(request.actor)}</b> — proposes '
         f'<b>{request.proposed.name}</b>: {html.escape(request.rationale)}</span>'
         f'<button class="ok" formaction="/approve/{quote(request.actor)}">Approve</button>'
@@ -163,8 +473,8 @@ def _approvals_banner(pending: list, csrf_token: str = "") -> str:
         f'</form>'
         for request in pending
     )
-    return (f'<div class="approvals"><div class="appr-head">Awaiting your approval '
-            f'({len(pending)})</div>{cards}</div>')
+    return (f'<div class="approvals"><div class="appr-head">{_icon("clock")}<span>Awaiting your approval '
+            f'({len(pending)})</span></div>{cards}</div>')
 
 
 def _campaign_pill(campaigns: list) -> str:
@@ -174,16 +484,26 @@ def _campaign_pill(campaigns: list) -> str:
     return f'<span class="count"><b>{len(campaigns)}</b> campaign{"s" if len(campaigns) != 1 else ""} · {linked} linked</span>'
 
 
-def _nav() -> str:
+def _nav(current: str = "Detections", linked: bool = False, badges: dict[str, int] | None = None) -> str:
+    """The sidebar. `linked`: this is the live console, so its other pages exist
+    (a static report is one file — its other entries are shown, not linked)."""
+    badges = badges or {}
     groups = []
     for label, items in _NAV:
-        links = "".join(
-            f'<a class="{"active" if active else "disabled"}">{_icon(icon)}'
-            f'<span>{html.escape(title)}</span>'
-            f'{"" if active else "<span class=soon>soon</span>"}</a>'
-            for title, icon, active in items
-        )
-        groups.append(f'<div class="group-label">{html.escape(label)}</div>{links}')
+        links = []
+        for title, icon, href in items:
+            inner = f'{_icon(icon)}<span>{html.escape(title)}</span>'
+            if badges.get(title):
+                inner += f'<span class="badge">{badges[title]}</span>'
+            if title == current:
+                links.append(f'<a class="active">{inner}</a>')
+            elif href is None:
+                links.append(f'<a class="disabled">{inner}<span class=soon>soon</span></a>')
+            elif linked:
+                links.append(f'<a class="link" href="{href}">{inner}</a>')
+            else:
+                links.append(f'<a class="disabled">{inner}</a>')
+        groups.append(f'<div class="group-label">{html.escape(label)}</div>{"".join(links)}')
     return "".join(groups)
 
 
@@ -207,7 +527,7 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
       <tr class="head"{f' onclick="toggle({index})"' if expandable else ''}>
         <td class="caret">{_icon('chevron') if expandable else ''}</td>
         <td class="actor">{_actor_cell(detection, campaign)}</td>
-        <td><span class="badge {state}">{'ATTACKER' if verdict.is_attacker else 'CLEAN'}</span></td>
+        <td><span class="badge {state}">{'Attacker' if verdict.is_attacker else 'Clean'}</span></td>
         <td>
           <div class="conf">
             <span class="bar"><span class="fill" style="width:{min(verdict.score, 1) * 100:.0f}%"></span></span>
@@ -325,7 +645,7 @@ def _response_badge(incident: Incident) -> str:
     response = incident.response
     if response is None or response.stance is Stance.OBSERVE:
         return '<span class="resp none">—</span>'
-    return f'<span class="resp {_STANCE_CLASS[response.stance]}">{response.label}</span>'
+    return f'<span class="resp {_STANCE_CLASS[response.stance]}">{response.label.capitalize()}</span>'
 
 
 def _story(incident: Incident, enforcement: Outcome | None = None) -> str:
@@ -468,7 +788,7 @@ def _held_tag(requests: list[Request]) -> str:
     """Mark a session whose requests the edge itself held or refused. Its pace
     and status codes are partly our doing, so it can read as slow, quiet — even
     CLEAN — while being the attacker we are holding."""
-    held = sum(request.enforced for request in requests)
+    held = sum(request.enforced in HOLD_MARKS for request in requests)
     if not held:
         return ""
     return (f'<span class="held" title="The edge held or refused {held} of this session\'s '
@@ -491,87 +811,135 @@ def _empty() -> str:
     return f'<tr><td colspan="{_COLUMNS}" class="empty">No traffic yet. Waiting for the stream…</td></tr>'
 
 
+_DETECTIONS = """<div class="wrap">
+      {posture}
+      {approvals}
+      {proposals}
+      {closures}
+      <div class="panel">
+        <table>
+          <thead><tr>
+            <th></th><th>Actor</th><th>Verdict</th><th>Confidence</th><th>Mode</th><th>Response</th>
+            <th class="r">Req</th><th class="r">404%</th><th class="r">Gap</th>
+          </tr></thead>
+          {rows}
+        </table>
+      </div>
+    </div>"""
+
 _PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">{refresh}
 <title>MIRAGE — detections</title>
 <style>
   :root {{
-    --background: oklch(1 0 0); --foreground: oklch(0.145 0 0);
+    --background: oklch(1 0 0); --foreground: oklch(0.145 0 0); --card: oklch(1 0 0);
     --muted: oklch(0.97 0 0); --muted-foreground: oklch(0.556 0 0);
     --border: oklch(0.922 0 0); --primary: oklch(0.205 0 0);
     --primary-foreground: oklch(0.985 0 0); --destructive: oklch(0.577 0.245 27.325);
-    --warn: oklch(0.72 0.17 65); --slow: oklch(0.6 0.13 240); --decoy: oklch(0.55 0.22 300);
-    --accent: oklch(0.97 0 0); --sidebar: oklch(0.985 0 0); --radius: 0.625rem;
+    --warn: oklch(0.72 0.17 65); --ok: oklch(0.62 0.15 155);
+    --slow: oklch(0.6 0.13 240); --decoy: oklch(0.55 0.22 300);
+    --accent: oklch(0.97 0 0); --sidebar: oklch(0.985 0 0);
+    --radius: 0.625rem; --radius-xl: calc(var(--radius) + 4px);
+    --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+    --font-sans: "Geist", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }}
   * {{ box-sizing:border-box; }}
   body {{ margin:0; display:flex; min-height:100vh; background:var(--background); color:var(--foreground);
-          font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-          font-size:14px; line-height:1.5; }}
+         font-family:var(--font-sans); font-size:14px; line-height:1.5; -webkit-font-smoothing:antialiased; }}
+  code {{ font-family:var(--font-mono); font-size:12.5px; background:var(--muted); border:1px solid var(--border);
+         border-radius:6px; padding:1px 6px; }}
+  .ico {{ width:16px; height:16px; flex:none; }}
 
-  aside {{ width:230px; flex:none; background:var(--sidebar); border-right:1px solid var(--border);
-           padding:12px; display:flex; flex-direction:column; gap:2px; }}
-  aside .brand {{ font-weight:600; font-size:15px; letter-spacing:-0.01em; padding:8px 10px 6px; }}
-  aside .group-label {{ font-size:11px; color:var(--muted-foreground); text-transform:uppercase;
-                        letter-spacing:0.04em; font-weight:500; padding:14px 10px 4px; }}
-  aside a {{ display:flex; align-items:center; gap:10px; padding:7px 10px; border-radius:8px;
-             font-size:13px; cursor:default; color:var(--foreground); }}
+  /* sidebar — the inset, floating card */
+  aside {{ width:248px; flex:none; margin:8px; padding:8px; background:var(--sidebar);
+          border:1px solid var(--border); border-radius:var(--radius-xl); box-shadow:var(--shadow-xs);
+          display:flex; flex-direction:column; gap:2px; position:sticky; top:8px;
+          height:calc(100vh - 16px); overflow:auto; }}
+  aside .brand {{ display:flex; align-items:center; gap:10px; font-weight:600; font-size:15px;
+                 letter-spacing:-0.01em; padding:8px 8px 10px; }}
+  aside .brand .mark {{ width:28px; height:28px; border-radius:8px; background:var(--primary);
+                       color:var(--primary-foreground); display:grid; place-items:center; }}
+  aside .group-label {{ font-size:12px; color:var(--muted-foreground); font-weight:500; padding:14px 8px 6px; }}
+  aside a {{ display:flex; align-items:center; gap:10px; height:34px; padding:0 8px; border-radius:8px;
+            font-size:14px; cursor:default; color:var(--foreground); text-decoration:none; }}
   aside a.active {{ background:var(--accent); font-weight:500; }}
   aside a.disabled {{ color:var(--muted-foreground); }}
-  aside a .soon {{ margin-left:auto; font-size:10px; color:var(--muted-foreground);
-                   border:1px solid var(--border); border-radius:999px; padding:1px 7px; }}
-  .ico {{ width:16px; height:16px; flex:none; }}
-  aside .foot {{ margin-top:auto; color:var(--muted-foreground); font-size:11px; padding:10px; }}
+  aside a.link {{ cursor:pointer; }}
+  aside a.link:hover {{ background:var(--accent); }}
+  aside a .badge {{ margin-left:auto; min-width:20px; height:20px; padding:0 6px; border-radius:999px;
+                   border:0; background:var(--warn); color:#fff; font-size:11px; font-weight:600;
+                   display:grid; place-items:center; }}
+  aside a .badge::before {{ display:none; }}
+  aside a .soon {{ margin-left:auto; font-size:11px; color:var(--muted-foreground);
+                  border:1px solid var(--border); border-radius:999px; padding:0 7px; }}
+  aside .foot {{ margin-top:auto; color:var(--muted-foreground); font-size:12px; padding:10px 8px 6px;
+                border-top:1px solid var(--border); }}
 
+  /* page */
   main {{ flex:1; display:flex; flex-direction:column; min-width:0; }}
-  .toolbar {{ padding:16px 24px; border-bottom:1px solid var(--border);
-              display:flex; align-items:center; gap:12px; }}
-  .toolbar h1 {{ margin:0; font-size:15px; font-weight:600; }}
-  .toolbar .tag {{ color:var(--muted-foreground); font-size:13px; }}
-  .count {{ margin-left:auto; font-size:12px; color:var(--muted-foreground);
-            border:1px solid var(--border); border-radius:999px; padding:4px 11px; }}
+  .toolbar {{ padding:24px 24px 4px; display:flex; align-items:flex-start; gap:8px; }}
+  .toolbar .titles {{ display:flex; flex-direction:column; gap:2px; margin-right:auto; }}
+  .toolbar h1 {{ margin:0; font-size:20px; font-weight:600; letter-spacing:-0.015em; line-height:1.3; }}
+  .toolbar .tag {{ color:var(--muted-foreground); font-size:14px; }}
+  .count {{ display:inline-flex; align-items:center; gap:4px; height:32px; padding:0 12px; font-size:13px;
+           color:var(--muted-foreground); background:var(--card); border:1px solid var(--border);
+           border-radius:8px; box-shadow:var(--shadow-xs); white-space:nowrap; }}
   .count b {{ color:var(--foreground); font-weight:600; }}
+  .wrap {{ padding:16px 24px 32px; display:flex; flex-direction:column; gap:16px; }}
+  .panel, .mode-card, .posture, .approvals, .closures, .vuln, .stat {{
+    background:var(--card); border:1px solid var(--border); border-radius:var(--radius-xl);
+    box-shadow:var(--shadow-xs); }}
+  .panel {{ overflow:hidden; }}
 
-  .wrap {{ padding:24px; }}
-  .panel {{ border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; }}
+  /* badges — a small tinted chip with a dot; the only place colour lives */
+  .badge, .resp, .clos-state, .posture-item b {{
+    display:inline-flex; align-items:center; gap:6px; height:22px; padding:0 8px; border-radius:6px;
+    font-size:12px; font-weight:500; line-height:1; white-space:nowrap; border:1px solid transparent; }}
+  .badge::before, .resp::before, .clos-state::before, .posture-item b::before {{
+    content:""; width:6px; height:6px; border-radius:999px; background:currentColor; flex:none; }}
+  .badge.ok, .badge.pending, .clos-state, .resp.warn, .resp.slow, .resp.decoy, .posture-item b {{
+    background:color-mix(in oklab, var(--c) 10%, var(--background));
+    color:color-mix(in oklab, var(--c) 70%, var(--foreground));
+    border-color:color-mix(in oklab, var(--c) 30%, var(--background)); }}
+  .badge.ok, .clos-state.on, .posture-item.on b, .posture-item.auto b {{ --c:var(--ok); }}
+  .badge.pending, .clos-state.off, .resp.warn, .posture-item.off b, .posture-item.ask b {{ --c:var(--warn); }}
+  .resp.slow {{ --c:var(--slow); }}
+  .resp.decoy {{ --c:var(--decoy); }}
+  .badge.attacker {{ background:var(--destructive); color:#fff; }}
+  .badge.closed {{ background:var(--primary); color:var(--primary-foreground); }}
+  .badge.clean, .badge.neutral, .posture-item.is b {{
+    background:var(--background); color:var(--muted-foreground); border-color:var(--border); }}
+  .posture-item.is b {{ color:var(--foreground); }}
+  .resp.none {{ height:auto; padding:0; border:0; color:var(--muted-foreground); font-weight:400; }}
+  .resp.none::before {{ display:none; }}
+
+  /* the detections table */
   table {{ width:100%; border-collapse:collapse; }}
-  thead th {{ height:40px; padding:0 14px; text-align:left; font-weight:500; font-size:12px;
-              color:var(--muted-foreground); white-space:nowrap; border-bottom:1px solid var(--border); }}
+  thead th {{ height:44px; padding:0 16px; text-align:left; font-weight:500; font-size:13px;
+             color:var(--foreground); white-space:nowrap; border-bottom:1px solid var(--border); }}
   thead th.r {{ text-align:right; }}
   tbody.incident {{ border-bottom:1px solid var(--border); }}
   tbody.incident:last-child {{ border-bottom:0; }}
-  tr.head td {{ padding:11px 14px; vertical-align:middle; white-space:nowrap; }}
+  tr.head td {{ padding:14px 16px; vertical-align:middle; white-space:nowrap; }}
   tr.head[onclick] {{ cursor:pointer; }}
   tr.head[onclick]:hover {{ background:var(--muted); }}
   td.caret {{ width:28px; color:var(--muted-foreground); }}
   td.caret .ico {{ width:15px; height:15px; transition:transform .12s ease; }}
   tbody.incident.open td.caret .ico {{ transform:rotate(90deg); }}
-  .actor {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }}
-  .actor .seen {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:11px;
-                  color:var(--muted-foreground); margin-top:2px; }}
-  .actor .origin {{ font-size:11px; color:var(--muted-foreground); margin-top:2px; }}
-  .actor .held {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:10px; font-weight:600;
-                  margin-left:8px; padding:1px 6px; border-radius:999px; color:var(--slow);
-                  border:1px solid color-mix(in oklch, var(--slow) 45%, var(--border)); }}
-  .actor .campaign {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:10px; font-weight:600;
-                      margin-left:8px; padding:1px 7px; border-radius:999px; vertical-align:middle;
-                      color:var(--slow); border:1px solid color-mix(in oklch, var(--slow) 40%, var(--border)); }}
-  .badge {{ font-size:11px; font-weight:500; padding:2px 9px; border-radius:999px;
-            border:1px solid transparent; white-space:nowrap; }}
-  .badge.attacker {{ background:var(--destructive); color:var(--primary-foreground); }}
-  .badge.clean {{ background:var(--muted); color:var(--muted-foreground); border-color:var(--border); }}
+  .actor {{ font-family:var(--font-mono); font-size:13px; font-weight:500; }}
+  .actor .seen, .actor .origin {{ font-size:12px; font-weight:400; color:var(--muted-foreground); margin-top:2px; }}
+  .actor .seen {{ font-family:var(--font-sans); }}
+  .actor .held, .actor .campaign {{ font-family:var(--font-sans); font-size:11px; font-weight:500;
+                  margin-left:8px; padding:1px 8px; border-radius:999px; vertical-align:middle;
+                  color:var(--foreground); border:1px solid var(--border); }}
   .conf {{ display:flex; align-items:center; gap:8px; min-width:150px; }}
   .conf .bar {{ flex:1; height:6px; background:var(--muted); border-radius:999px; overflow:hidden; }}
   .conf .fill {{ display:block; height:100%; background:var(--primary); }}
   .conf .num {{ font-variant-numeric:tabular-nums; font-size:12px; color:var(--muted-foreground); }}
   .mode {{ color:var(--muted-foreground); font-size:13px; }}
   td.n {{ text-align:right; font-variant-numeric:tabular-nums; font-size:13px; }}
-  .resp {{ font-size:11px; font-weight:600; letter-spacing:0.03em; padding:2px 9px; border-radius:999px;
-           color:var(--primary-foreground); }}
-  .resp.none {{ background:none; color:var(--muted-foreground); font-weight:400; padding:0; }}
-  .resp.warn {{ background:var(--warn); }}
-  .resp.slow {{ background:var(--slow); }}
-  .resp.decoy {{ background:var(--decoy); }}
 
   tr.detail {{ display:none; }}
   tbody.incident.open tr.detail {{ display:table-row; }}
@@ -588,7 +956,7 @@ _PAGE = """<!doctype html>
   .step code {{ font-family:ui-monospace,Menlo,monospace; font-size:12px; background:var(--muted);
                 border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--foreground); }}
   .section {{ background:var(--background); border-radius:12px; padding:16px; margin-top:12px;
-              box-shadow:inset 0 0 0 1px color-mix(in oklch, var(--foreground) 10%, transparent); }}
+              box-shadow:inset 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent); }}
   .section-title {{ display:flex; align-items:center; gap:8px; font-size:15px; font-weight:500;
                     color:var(--foreground); margin-bottom:10px; }}
   .section-title .ico {{ width:15px; height:15px; flex:none; color:var(--muted-foreground); }}
@@ -603,7 +971,7 @@ _PAGE = """<!doctype html>
                  border-radius:8px; overflow:hidden; }}
   table.intel th {{ height:34px; padding:0 12px; background:var(--background); }}
   table.intel td {{ padding:8px 12px; border-top:1px solid var(--border); font-size:12px; white-space:nowrap; }}
-  table.intel tr.gold td {{ background:color-mix(in oklch, var(--decoy) 12%, var(--background)); }}
+  table.intel tr.gold td {{ background:color-mix(in oklab, var(--decoy) 12%, var(--background)); }}
   table.intel tr.gold td:first-child {{ font-weight:600; color:var(--decoy); }}
   .mono {{ font-family:ui-monospace,Menlo,monospace; }}
   pre.decoy-body {{ margin:6px 0 0; padding:10px 12px; border-radius:var(--radius);
@@ -617,7 +985,7 @@ _PAGE = """<!doctype html>
   .ua {{ max-width:260px; overflow:hidden; text-overflow:ellipsis; }}
 
   .analyst {{ background:var(--background); border-radius:12px; padding:16px; margin:12px 0 0;
-              box-shadow:inset 0 0 0 1px color-mix(in oklch, var(--foreground) 10%, transparent); }}
+              box-shadow:inset 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent); }}
   .analyst-head {{ display:flex; align-items:center; gap:10px; margin-bottom:10px; }}
   .analyst-head .section-title {{ margin:0; }}
   .conf-chip {{ font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:0.03em;
@@ -628,12 +996,12 @@ _PAGE = """<!doctype html>
   .suggests {{ font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:0.03em;
                padding:1px 8px; border-radius:999px; border:1px solid var(--border);
                color:var(--muted-foreground); }}
-  .suggests.diverge {{ color:var(--decoy); border-color:color-mix(in oklch, var(--decoy) 45%, var(--border)); }}
+  .suggests.diverge {{ color:var(--decoy); border-color:color-mix(in oklab, var(--decoy) 45%, var(--border)); }}
   .verify {{ font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:0.03em;
              padding:1px 8px; border-radius:999px; border:1px solid var(--border); cursor:help; }}
-  .verify.ok {{ color:var(--primary); border-color:color-mix(in oklch, var(--primary) 45%, var(--border)); }}
-  .verify.fp {{ color:var(--warn); border-color:color-mix(in oklch, var(--warn) 55%, var(--border));
-                background:color-mix(in oklch, var(--warn) 12%, transparent); }}
+  .verify.ok {{ color:var(--primary); border-color:color-mix(in oklab, var(--primary) 45%, var(--border)); }}
+  .verify.fp {{ color:var(--warn); border-color:color-mix(in oklab, var(--warn) 55%, var(--border));
+                background:color-mix(in oklab, var(--warn) 12%, transparent); }}
   .analyst-head .by {{ margin-left:auto; font-size:11px; color:var(--muted-foreground); }}
   p.assess {{ margin:5px 0; font-size:13px; }}
   p.assess .k {{ font-weight:600; margin-right:4px; }}
@@ -641,60 +1009,102 @@ _PAGE = """<!doctype html>
   .analyst.pending p {{ margin:0; }}
   td.empty {{ padding:24px 14px; color:var(--muted-foreground); text-align:center; }}
 
-  .approvals {{ background:color-mix(in oklch, var(--warn) 10%, var(--background));
-                border:1px solid color-mix(in oklch, var(--warn) 45%, var(--border));
-                border-radius:var(--radius); padding:12px 14px; margin:0 0 14px; }}
-  .approvals .appr-head {{ font-size:12px; font-weight:700; text-transform:uppercase;
-                           letter-spacing:0.03em; color:var(--warn); margin-bottom:8px; }}
-  .approvals .appr {{ display:flex; align-items:center; gap:10px; padding:6px 0;
-                      border-top:1px solid color-mix(in oklch, var(--warn) 20%, transparent); }}
-  .approvals .appr:first-of-type {{ border-top:none; }}
-  .approvals .appr-txt {{ font-size:13px; flex:1; }}
-  .approvals button {{ padding:5px 12px; border-radius:var(--radius); font-size:12px;
-                       font-weight:600; border:1px solid var(--border);
-                       background:var(--background); cursor:pointer; }}
-  .approvals button.ok {{ color:var(--primary);
-                          border-color:color-mix(in oklch, var(--primary) 45%, var(--border)); }}
-  .approvals button.no {{ color:var(--warn);
-                          border-color:color-mix(in oklch, var(--warn) 45%, var(--border)); }}
-  .approvals button:hover {{ background:var(--accent); }}
-  .posture {{ display:flex; flex-wrap:wrap; gap:6px 28px; padding:10px 24px;
-              border-bottom:1px solid var(--border); background:var(--muted); font-size:13px; }}
-  .posture-item {{ display:flex; align-items:baseline; gap:8px; }}
-  .posture-key {{ font-size:11px; text-transform:uppercase; letter-spacing:0.04em;
-                  color:var(--muted-foreground); font-weight:500; }}
-  .posture-item.ask b, .posture-item.off b {{ color:var(--warn); }}
-  .posture-item.auto b, .posture-item.on b {{ color:var(--slow); }}
-  .posture-what {{ color:var(--muted-foreground); }}
-  .posture code {{ font-family:ui-monospace,Menlo,monospace; font-size:12px; background:var(--background);
-                   border:1px solid var(--border); border-radius:4px; padding:0 4px; }}
+
+  /* buttons — outline by default, the affirmative one filled */
+  .approvals button, .closures button, .vuln-head button, .mode-card button, a.dl {{
+    display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 12px; margin:0;
+    border-radius:8px; font-family:inherit; font-size:13px; font-weight:500; white-space:nowrap;
+    cursor:pointer; text-decoration:none; border:1px solid var(--border); background:var(--background);
+    color:var(--foreground); box-shadow:var(--shadow-xs); }}
+  .approvals button:hover:enabled, .closures button:hover:enabled, .vuln-head button:hover:enabled,
+  .mode-card button:hover:enabled, a.dl:hover {{ background:var(--accent); }}
+  .approvals button.ok, .closures button.ok, .vuln-head button.ok {{
+    background:var(--primary); color:var(--primary-foreground); border-color:var(--primary); }}
+  .approvals button.ok:hover:enabled, .closures button.ok:hover:enabled, .vuln-head button.ok:hover:enabled {{
+    background:color-mix(in oklab, var(--primary) 85%, var(--background)); }}
+  button:disabled {{ opacity:0.5; cursor:not-allowed; }}
+  button .ico {{ width:14px; height:14px; }}
+
+  /* the three modes */
+  .modes {{ display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; margin:0; }}
+  .mode-card {{ padding:16px; display:flex; flex-direction:column; gap:8px; }}
+  .mode-card.current {{ border-color:var(--primary); }}
+  .mode-top {{ display:flex; align-items:center; gap:8px; min-height:32px; }}
+  .mode-name {{ display:flex; align-items:center; gap:8px; font-size:15px; font-weight:600; margin-right:auto; }}
+  .mode-name .ico {{ color:var(--muted-foreground); }}
+  .mode-card p {{ margin:0; font-size:13px; color:var(--muted-foreground); }}
+  .mode-off {{ font-size:12px; color:color-mix(in oklab, var(--warn) 70%, var(--foreground)); }}
+
+  /* what the edge is really doing */
+  .posture {{ overflow:hidden; }}
+  .posture-item {{ display:flex; align-items:center; gap:10px; padding:10px 16px; font-size:13px;
+                  border-top:1px solid var(--border); }}
+  .posture-item:first-child {{ border-top:0; }}
+  .posture-key {{ font-size:14px; font-weight:500; min-width:140px; }}
+  .posture-what {{ color:var(--muted-foreground); min-width:0; }}
+  .posture-link {{ margin-left:auto; font-size:13px; font-weight:500; color:var(--foreground);
+                  text-underline-offset:3px; }}
+
+  /* what waits on the operator, and what is closed */
+  .approvals, .closures {{ overflow:hidden; }}
+  .appr-head, .clos-head {{ display:flex; align-items:center; gap:8px; padding:14px 16px; font-size:15px;
+                           font-weight:500; border-bottom:1px solid var(--border); }}
+  .appr-head .ico, .clos-head .ico {{ color:var(--muted-foreground); }}
+  .clos-all {{ margin:0 0 0 auto; }}
+  .appr, .clos {{ display:flex; align-items:center; gap:12px; padding:12px 16px; margin:0;
+                 border-top:1px solid var(--border); }}
+  .appr:first-of-type, .clos:first-of-type {{ border-top:0; }}
+  .appr-txt, .clos-txt {{ flex:1; min-width:0; font-size:14px; }}
+  .clos-effect {{ display:block; color:var(--muted-foreground); font-size:13px; margin-top:2px; }}
+
+  /* vulnerabilities */
+  .stats {{ display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:12px; }}
+  .stat {{ padding:16px 18px; }}
+  .stat-label {{ font-size:14px; color:var(--muted-foreground); }}
+  .stat-value {{ display:flex; align-items:center; gap:8px; margin-top:6px; font-size:24px; font-weight:600;
+                letter-spacing:-0.02em; line-height:1.2; font-variant-numeric:tabular-nums; }}
+  .stat-value .ico {{ width:20px; height:20px; }}
+  .stat.amber .stat-value {{ color:color-mix(in oklab, var(--warn) 85%, var(--foreground)); }}
+  .vuln {{ overflow:hidden; }}
+  .vuln-head {{ display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:14px 16px;
+               border-bottom:1px solid var(--border); }}
+  .vuln-head > code {{ font-size:14px; font-weight:600; background:none; border:0; padding:0; }}
+  .vuln-scope, .vuln-until {{ color:var(--muted-foreground); font-size:13px; }}
+  .vuln-head form {{ margin:0 0 0 auto; display:flex; gap:8px; }}
+  .vuln dl {{ display:grid; grid-template-columns:180px minmax(0, 1fr); gap:12px 16px; margin:0; padding:16px; }}
+  .vuln dt {{ color:var(--muted-foreground); font-size:13px; }}
+  .vuln dd {{ margin:0; min-width:0; }}
+  .vuln dd ul {{ margin:0; padding-left:18px; }}
+  .vuln-samples {{ display:flex; flex-direction:column; gap:4px; margin:6px 0 2px; }}
+  .vuln-samples code {{ display:block; padding:4px 8px; overflow-wrap:anywhere; }}
+  .vuln-by, .vuln-note {{ color:var(--muted-foreground); font-size:13px; }}
+  .vuln-note {{ font-size:12px; margin-top:8px; }}
+  .vuln .ref {{ display:inline-flex; align-items:center; height:22px; padding:0 9px; margin:8px 6px 0 0;
+               border:1px solid var(--border); border-radius:999px; font-size:12px; font-weight:500;
+               color:var(--foreground); text-decoration:none; }}
+  .vuln .ref:hover {{ background:var(--accent); }}
+  .vuln-empty {{ color:var(--muted-foreground); padding:28px; text-align:center;
+                border:1px dashed var(--border); border-radius:var(--radius-xl); }}
+  .vuln-section {{ font-size:14px; font-weight:500; margin:8px 0 -4px; }}
+  .vuln.earlier {{ box-shadow:none; }}
+  .vuln.earlier .vuln-head {{ border-bottom:0; }}
+  .vuln.earlier dl {{ padding-top:0; }}
 </style></head>
 <body>
   <aside>
-    <div class="brand">MIRAGE</div>
+    <div class="brand"><span class="mark"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg></span>MIRAGE</div>
     {nav}
     <div class="foot">localhost · pillars 1–3</div>
   </aside>
   <main>
     <div class="toolbar">
-      <h1>Detections</h1>
-      <span class="tag">Behavior → verdict → graded response → decoy intel → analyst.</span>
-      {campaigns}
-      <span class="count"><b>{flagged}</b> / {total} flagged</span>
-    </div>
-    {posture}
-    {approvals}
-    <div class="wrap">
-      <div class="panel">
-        <table>
-          <thead><tr>
-            <th></th><th>Actor</th><th>Verdict</th><th>Confidence</th><th>Mode</th><th>Response</th>
-            <th class="r">Req</th><th class="r">404%</th><th class="r">Gap</th>
-          </tr></thead>
-          {rows}
-        </table>
+      <div class="titles">
+        <h1>{title}</h1>
+        <span class="tag">{tagline}</span>
       </div>
+      {toolbar}
     </div>
+    {body}
   </main>
   <script>
     function toggle(i) {{

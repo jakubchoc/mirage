@@ -72,6 +72,23 @@ do not extend to every legacy LLM path. Deployment isolation, secret
 management, independent verification and adversarial testing remain necessary.
 See [adaptive agents](docs/adaptive-agents.md).
 
+The same assumption — the attacker has read this file — shapes the two places
+where MIRAGE can be made to *do* something:
+
+- **The operator console.** Binding to localhost keeps other machines out, not
+  the other pages open in the operator's browser. The console's one write
+  (Approve / Decline) therefore answers only to its own host names (a foreign
+  `Host` is DNS rebinding), requires a browser-sent `Origin` to be the console
+  itself, and needs a random per-process token only a page it served can carry.
+  Nothing here is a secret in the repository.
+- **Acting on a client address.** A hold lands on an address, and an address is
+  only as true as whoever reported it. The edge acts on one only after the
+  operator has declared who may set `CF-Connecting-IP` (`MIRAGE_TRUSTED_PROXIES`);
+  from anyone else the header is dropped before anything reads it, so a client
+  can neither dodge a hold by claiming another address nor point one at somebody
+  else. Undeclared, the edge enforces nothing — a safe default, stated at startup
+  and in the console.
+
 ## Status
 **De-risk done; the detection spine runs.** We first proved the core assumption —
 a behavioral fingerprint that is stable (same actor → same signature) and
@@ -297,6 +314,39 @@ moves**: the brain can de-escalate freely but can never escalate past a
 confidently-hostile verdict, so a marginal signal is never tarpitted or routed to
 a decoy on the model's say-so alone.
 
+The console states the gear it is in at the top of the page — *Acts on its own*
+or *Asks you first* — next to whether an edge is actually carrying decisions out.
+In supervised mode one attacker is one question: the approval is tied to his
+address, not to a row label, covers every stance up to the one you approved, and
+lapses after a day.
+
+### Making the decision real — the edge carries it out
+`watch` decides; `edge` is the process that touches traffic. A cleared **slow**
+crosses between them as an expiring directive in `~/.mirage/directives.db`, and
+the edge then holds each of that client's requests for 8 s *before* it reaches
+your app (two at a time; the rest are refused with 429), while everyone else is
+untouched.
+
+```bash
+# tell the edge who may report a client's address, then it will act
+export MIRAGE_TRUSTED_PROXIES=173.245.48.0/20,103.21.244.0/22   # your proxy's ranges, or: none
+python -m mirage edge --upstream http://127.0.0.1:8099 --log requests.jsonl
+python -m mirage watch requests.jsonl --group-by ip
+```
+
+The rules are narrow on purpose. A hold is issued only for a session that came
+from exactly one address (`--group-by ip`), lasts until ten minutes after that
+address's last hostile request — so replaying an old log holds nobody — and is
+not issued when the address also shows normal traffic that is not simply the
+lead-in to the attack (a NAT, an office proxy). The console says which of these
+happened per actor, in words: *Slowed down … until 14:05 UTC*, or *Slow decided —
+not enforced* and why. `edge --no-enforce` turns enforcement off.
+
+Honest limits: the first seconds of an attack run at full speed (detection plus a
+two-second hand-over); a slowed client looks slow, so requests the edge itself
+held are marked in the log and never counted as evidence of innocence; and an
+attacker spread across many addresses is flagged but not held.
+
 ### A report you can hand to a human
 `mirage report <log> report.md` writes a portable incident report per flagged
 actor — the deliverable for a colleague, a CERT, or law enforcement. Each one
@@ -365,6 +415,8 @@ mirage/                 the detection spine (pillar 1, runnable)
   edge.py               reverse-proxy shim — weave marks into a real app, catch reuse at the edge
   response.py           turn a verdict into a graded directive (warn/slow/decoy) + the autonomy gear
   approval.py           supervised mode — hold a consequential action for operator approval
+  directives.py         the watch -> edge seam: bounded, expiring instructions in one shared SQLite file
+  actuator.py           turn a cleared SLOW into a hold on the attacker's address, and say what was enforced
   incident.py           bind one actor's detection + response + decoy touches
   brain.py              pillar-3 analyst — a grounded, advisory (or driving) assessment
   verifier.py           false-positive gate — a second, skeptical pass argues the benign case

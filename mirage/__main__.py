@@ -37,7 +37,9 @@ signal, not proof, see mirage/agentbait.py).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import sqlite3
 import sys
 import threading
 import time
@@ -47,6 +49,7 @@ from pathlib import Path
 from . import approval, evidence, report
 from .agentbait import BEACON_ROOT, AgentBait
 from .agentlure import AgentLure
+from .actuator import Actuator
 from .appmodel import learn
 from .brain import Analyst, assess
 from .campaign import context_by_actor
@@ -56,7 +59,11 @@ from .connectors import (
 )
 from .dashboard import render
 from .decoy import mint
-from .edge import DEFAULT_EDGE_HOST, DEFAULT_EDGE_PORT, Edge, serve_edge
+from .directives import DirectiveFeed, DirectiveStore, following
+from .edge import (
+    DEFAULT_EDGE_HOST, DEFAULT_EDGE_PORT, ENV_TRUSTED_PROXIES, Edge, client_address, serve_edge,
+    trusted_proxies,
+)
 from .engine import DEFAULT_WINDOW, Engine
 from .fingerprint import extract_features
 from .ingest import read_all
@@ -147,6 +154,12 @@ def main() -> None:
     edge_cmd.add_argument("--port", type=int, default=DEFAULT_EDGE_PORT)
     edge_cmd.add_argument("--learn", default=None, help="a prior log to profile the app from (shapes the marks)")
     edge_cmd.add_argument("--log", default=None, help="write observed requests here (feeds scan/watch)")
+    edge_cmd.add_argument("--trusted-proxies", default=None, metavar="CIDR[,CIDR…]|none",
+                          help="who may set CF-Connecting-IP: addresses/ranges of the proxy in front "
+                               f"of the edge, or 'none' if clients connect directly (default: ${ENV_TRUSTED_PROXIES}). "
+                               "Until this is declared the edge enforces nothing against a client address")
+    edge_cmd.add_argument("--no-enforce", action="store_true",
+                          help="ignore directives from the console: never slow a client it decided on")
     edge_cmd.add_argument("--capture-resource", default=None,
                           help="opt in to in-memory response metadata using an operator-defined resource ID")
 
@@ -226,6 +239,9 @@ def _watch(args: argparse.Namespace) -> None:
     verifier = Verifier(verifier_from_env())
     notifier = notifier_from_env()
     threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
+    actuator = _actuator()
+    if actuator is not None:
+        threading.Thread(target=_enforce, args=(engine, actuator), daemon=True).start()
     coordinator = None
     stop_agents = threading.Event()
     if args.adaptive_agents:
@@ -244,15 +260,28 @@ def _watch(args: argparse.Namespace) -> None:
     print(f"brain: {autonomy.value}" + (" — the analyst's call drives the response" if autonomy is Autonomy.AUTONOMOUS else " — the analyst advises, the rule acts"))
     if approvals.supervised:
         print("approval mode: SUPERVISED — slow/decoy are held until you approve them in the console")
+    if actuator is not None:
+        print("enforcement: a cleared SLOW is sent to the edge as an expiring directive; "
+              "the console shows whether an edge is carrying it out")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
-              llm=llm, verifier=verifier, approvals=approvals)
+              llm=llm, verifier=verifier, approvals=approvals, actuator=actuator)
     except KeyboardInterrupt:
         pass
     finally:
         stop_agents.set()
         if coordinator is not None:
             coordinator.close()
+
+
+def _actuator() -> Actuator | None:
+    """The link to the edge. Without it MIRAGE still detects, warns and explains;
+    it just cannot make a decision felt, and says so rather than failing to start."""
+    try:
+        return Actuator(DirectiveStore())
+    except (OSError, sqlite3.Error) as error:
+        print(f"enforcement: off — the directive store is unavailable ({error})", file=sys.stderr)
+        return None
 
 
 def _adaptive_loop(coordinator, stop):
@@ -646,6 +675,11 @@ def _edge(args: argparse.Namespace) -> None:
         retention_days = retention_days_from_env()
     except ValueError as exc:
         raise SystemExit(str(exc)) from None
+    try:
+        trusted = trusted_proxies(args.trusted_proxies)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    feed, enforcement = _directive_feed(trusted, args.no_enforce)
     app = learn(read_all(args.learn)) if args.learn else learn([])
     secret = load_or_create()
     watermark_store = LinkageStore()
@@ -655,13 +689,16 @@ def _edge(args: argparse.Namespace) -> None:
         agentbait=AgentBait(secret, LinkageStore(_AGENTBAIT_DB)),
         on_request=_request_logger(args.log) if args.log else None,
         capture_resource=args.capture_resource,
+        trusted_proxies=trusted,
+        directive_feed=feed,
     )
     print(f"MIRAGE edge — proxying {args.upstream} on http://{args.host}:{args.port}")
     print("weaving the agent beacon + a watermarked endpoint into baited responses, served no-store.")
     if args.log:
         print(f"logging requests to {args.log} — `python -m mirage scan {args.log}` shows the fingerprint")
+    print(f"enforcement: {enforcement}")
     try:
-        with maintain_retention(watermark_store, retention_days):
+        with maintain_retention(watermark_store, retention_days), _enforcing(edge.directive_feed):
             serve_edge(edge, host=args.host, port=args.port)
     except KeyboardInterrupt:
         pass
@@ -702,14 +739,55 @@ def _request_logger(path: str):
         full_path = request["path"] + (f"?{request['query']}" if request.get("query") else "")
         handle.write(json.dumps({
             "ts": request.get("ts", time.time()),
-            "src": request.get("cf_ip") or request.get("ip", ""),
+            "src": client_address(request),
             "method": request.get("method", "GET"),
             "path": full_path,
             "status": request.get("status", 0),
             "ua": request.get("ua", ""),
+            # Set by the edge itself, never from the request: it held ("slow")
+            # or refused ("refused") this one on a directive.
+            **({"enforced": request["enforced"]} if request.get("enforced") else {}),
         }) + "\n")
 
     return log
+
+
+def _enforcing(feed: DirectiveFeed | None):
+    return following(feed) if feed is not None else contextlib.nullcontext()
+
+
+def _directive_feed(trusted, disabled: bool) -> tuple[DirectiveFeed | None, str]:
+    """The edge's read side of the console's decisions, and one line saying
+    whether it will act on them — and if not, exactly what is missing."""
+    if disabled:
+        return None, "off (--no-enforce)"
+    if trusted is None:
+        return None, (f"off — the edge will not act against a client address until it is told who may "
+                      f"set CF-Connecting-IP. Set {ENV_TRUSTED_PROXIES} to the proxy in front of it "
+                      f"(addresses or CIDR ranges), or to 'none' if clients connect directly")
+    try:
+        feed = DirectiveFeed(DirectiveStore())
+    except (OSError, sqlite3.Error) as error:
+        return None, f"off — the directive store is unavailable ({error})"
+    source = ("the connection itself (CF-Connecting-IP is ignored)" if not trusted else
+              "CF-Connecting-IP when sent by " + ", ".join(str(network) for network in trusted))
+    return feed, f"on — holding the clients the console decides to slow; client address from {source}"
+
+
+def _enforce(engine: Engine, actuator: Actuator, interval: float = 2.0) -> None:
+    """Hand each cleared SLOW to the edge, and withdraw the ones that no longer
+    stand. On its own thread, apart from _warm: the analyst and verifier there may
+    wait on a model for a long time, and a hold must never wait with them."""
+    failing = False
+    while True:
+        try:
+            actuator.apply(engine.incidents())
+            failing = False
+        except Exception as error:   # one bad pass must not end enforcement for good
+            if not failing:
+                print(f"enforcement: a pass failed ({type(error).__name__}); retrying", file=sys.stderr)
+            failing = True
+        time.sleep(interval)
 
 
 def _warm(engine: Engine, analyst: Analyst, verifier: Verifier,

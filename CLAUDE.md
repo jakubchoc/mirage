@@ -36,7 +36,15 @@ machine. `approval.py` is the supervised-autonomy gate (the blue mirror of
 ARTEX's ask_operator): with `MIRAGE_APPROVAL=supervised` a consequential rung
 (slow/decoy) is held at WARN — the attacker sees no change — until the operator
 approves it from the console (Approve/Decline, localhost only); `auto` (default)
-keeps the old autonomy. `MIRAGE_AUTONOMY` is the other half of the gear selector:
+keeps the old autonomy. An approval is keyed on the attacker's address (not the
+positional actor label), covers every stance up to the one approved, and lapses
+after a day. `directives.py` + `actuator.py` make SLOW real: `watch` writes an
+expiring "slow this client" directive to `~/.mirage/directives.db`, and the edge
+(a separate process) holds that client's requests — only for single-address
+sessions, only until ten minutes past the last hostile request, never for an
+address that also shows normal traffic. The edge enforces nothing until
+`MIRAGE_TRUSTED_PROXIES` says who may set `CF-Connecting-IP` (`none` = clients
+connect directly). `MIRAGE_AUTONOMY` is the other half of the gear selector:
 `advise` (default) lets the deterministic rule decide and the analyst only
 annotate; `autonomous` lets the analyst's stance (`Analyst.suggested_stance`)
 drive the response — still behind the same safety floor
@@ -106,6 +114,11 @@ python -m mirage agentbait <logfile>
 # sit in front of the real app, weaving marks into its own responses (the edge seam)
 python -m mirage edge --upstream <app-url> --log requests.jsonl
 
+# ...and let it carry out the console's slow decisions (local lab: 127.0.0.1 may
+# speak for clients, so CF-Connecting-IP can stand in for distinct visitors)
+python -m mirage edge --upstream <app-url> --log requests.jsonl --trusted-proxies 127.0.0.1
+python -m mirage watch requests.jsonl --group-by ip
+
 # build a tamper-evident forensic package (hash-chained facts + HMAC signature) per actor
 python -m mirage evidence <logfile>
 ```
@@ -120,7 +133,8 @@ to the simple-install rule). Postgres is deferred until MIRAGE is a real
 multi-source deployment; the store is kept swappable so that move is easy.
 
 The console binds `127.0.0.1` (operator's own view, never a public surface — do
-not bind `0.0.0.0`).
+not bind `0.0.0.0`). Its POSTs (Approve/Decline) are guarded by a Host allowlist,
+an Origin check and a per-process token; `MIRAGE_CONSOLE_HOSTS` adds host names.
 
 ## Conventions
 - **Python: stdlib only** in experiments (no pip) — avoids the Avast HTTPS/SSL

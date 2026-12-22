@@ -99,6 +99,15 @@ class Response:
         return self.awaiting is not None
 
 
+def subject_of(detection: Detection) -> str:
+    """Who a decision about this detection is a decision about: the client
+    address when the session came from exactly one, else the actor label. The
+    label is positional and moves between sessions as the window does; an address
+    does not, so an operator's approval stays with the attacker it was given for."""
+    sources = detection.sources
+    return sources[0] if len(sources) == 1 else detection.actor
+
+
 @dataclass
 class Responder:
     """Turns a detection into a directive the edge enforces.
@@ -134,7 +143,7 @@ class Responder:
 
         awaiting = None
         if not held and stance > Stance.WARN and self.approvals is not None:
-            if not self.approvals.clear_for(detection.actor, stance, self._reason(stance, detection)):
+            if not self.approvals.clear_for(subject_of(detection), stance, self._reason(stance, detection)):
                 awaiting = stance
                 stance = Stance.WARN
 

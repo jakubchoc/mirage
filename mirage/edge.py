@@ -19,7 +19,9 @@ of the request path.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
+import os
 import re
 import threading
 import time
@@ -35,6 +37,7 @@ from .actions.gateway import validate_id
 from .actions.blocks import BlockStore
 from .agents.capture import ResponseCapture, ResponseOrigin
 from .detector import classify
+from .directives import DirectiveFeed, normalize_client
 from .fingerprint import Request
 from .response import TARPIT_SECONDS
 from .watermark import Link, WatermarkSet, Watermarker
@@ -42,7 +45,16 @@ from .watermark import Link, WatermarkSet, Watermarker
 DEFAULT_EDGE_HOST = "127.0.0.1"
 DEFAULT_EDGE_PORT = 8080
 
+ENV_TRUSTED_PROXIES = "MIRAGE_TRUSTED_PROXIES"
+Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
 _UPSTREAM_TIMEOUT = 15.0
+
+# A client the console decided to slow may hold only this many requests in the
+# tarpit at once — the rest are refused outright — and all slowed clients share a
+# ceiling, so slowing an attacker can never pile up our own threads.
+_SLOWED_IN_FLIGHT_PER_CLIENT = 2
+_SLOWED_IN_FLIGHT_TOTAL = 128
 
 # Bound the number of sessions retained by this long-lived edge process.
 _MAX_SESSIONS = 10_000
@@ -106,7 +118,24 @@ class Edge:
     block_routes: tuple[tuple[str, str], ...] = ()
     _block_routes: dict[str, str] = field(init=False, default_factory=dict, repr=False)
 
+    # Who may tell us a client's address through CF-Connecting-IP.
+    #   None  never declared: the header is taken at face value, as it always
+    #         was — and for exactly that reason this edge will not act against a
+    #         client address (anyone could name someone else's);
+    #   ()    nobody: clients connect directly, the header is ignored;
+    #   nets  only these peers (Cloudflare's ranges, your tunnel, your balancer).
+    trusted_proxies: tuple[Network, ...] | None = None
+
+    # Decisions made out-of-band (mirage.directives). None: this edge enforces none.
+    directive_feed: DirectiveFeed | None = field(default=None, repr=False)
+    sleep: Callable[[float], None] = field(default=time.sleep, repr=False, compare=False)
+    _slowed: dict[str, int] = field(init=False, default_factory=dict, repr=False)
+    _slowed_lock: threading.Lock = field(default_factory=threading.Lock, init=False,
+                                         repr=False, compare=False)
+
     def __post_init__(self) -> None:
+        if self.directive_feed is not None and self.trusted_proxies is None:
+            raise ValueError("declare trusted proxies before enforcing against client addresses")
         if type(self.block_routes) is not tuple or len(self.block_routes) > 1024:
             raise ValueError("invalid block routes")
         if self.block_routes and type(self.block_store) is not BlockStore:
@@ -123,6 +152,7 @@ class Edge:
             self.response_capture = ResponseCapture()
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
+        request, headers = self._admit(request, headers)
         path = request["path"]
         # While an exact-route protection is active, reject ambiguous path
         # syntax rather than guessing how the upstream router normalizes it.
@@ -138,6 +168,52 @@ class Edge:
             self._log(request, method, 503)
             return Proxied(503, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
                            b"service temporarily unavailable")
+        client = client_address(request)
+        hold = self.directive_feed.slow_seconds(client) if self.directive_feed is not None else 0.0
+        if not hold:
+            return self._respond(request, method, headers, body)
+        # Hold the request BEFORE it reaches the app, so the slowed client's pace
+        # is what the app sees too. Past the in-flight limit, refuse cheaply.
+        if not self._enter_tarpit(client):
+            self._log({**request, "enforced": "refused"}, method, 429)
+            return Proxied(429, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
+                           b"too many requests")
+        try:
+            self.sleep(hold)
+            return self._respond({**request, "enforced": "slow"}, method, headers, body)
+        finally:
+            self._leave_tarpit(client)
+
+    def _admit(self, request: dict, headers: dict[str, str]) -> tuple[dict, dict[str, str]]:
+        """Settle whose request this is before anything else reads it. Once the
+        operator has declared who may speak for a client, a CF-Connecting-IP from
+        anyone else is dropped here — so the session key, the log, a directive and
+        the app behind us never see an address a client merely claimed."""
+        if self.trusted_proxies is None:
+            return request, headers
+        if _peer_is_trusted(request.get("ip", ""), self.trusted_proxies):
+            return {**request, "cf_ip": normalize_client(request.get("cf_ip", "")) or ""}, headers
+        return ({**request, "cf_ip": ""},
+                {name: value for name, value in headers.items() if name.lower() != "cf-connecting-ip"})
+
+    def _enter_tarpit(self, client: str) -> bool:
+        with self._slowed_lock:
+            mine = self._slowed.get(client, 0)
+            if (mine >= _SLOWED_IN_FLIGHT_PER_CLIENT
+                    or sum(self._slowed.values()) >= _SLOWED_IN_FLIGHT_TOTAL):
+                return False
+            self._slowed[client] = mine + 1
+            return True
+
+    def _leave_tarpit(self, client: str) -> None:
+        with self._slowed_lock:
+            remaining = self._slowed.get(client, 0) - 1
+            if remaining > 0:
+                self._slowed[client] = remaining
+            else:
+                self._slowed.pop(client, None)
+
+    def _respond(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         session = _session_key(request)
         caught = self._inspect(request, session)
         if caught is not None:
@@ -298,6 +374,45 @@ def _session_key(request: dict) -> str:
     real deployment keys on that plus a cookie and JA4. Here: CF ip, else cookie,
     else the peer ip."""
     return request.get("cf_ip") or request.get("cookie") or request.get("ip", "")
+
+
+def client_address(request: dict) -> str:
+    """The address a request is logged under (`src`) and a directive is keyed on:
+    the client Cloudflare reports, else the peer. The log and the enforcement
+    must agree on this, so both call here.
+
+    CF-Connecting-IP is only as trustworthy as whoever sent it: a client that
+    reaches the edge directly can set it himself — to dodge a hold, or to point
+    one at someone else's address. Edge._admit drops it unless it came from a
+    declared proxy, and an edge with no declaration enforces nothing."""
+    return request.get("cf_ip") or request.get("ip", "")
+
+
+def trusted_proxies(raw: str | None = None) -> tuple[Network, ...] | None:
+    """Parse MIRAGE_TRUSTED_PROXIES (or the given value): unset means "never
+    declared" (None), `none` means clients connect directly, otherwise a
+    comma-separated list of addresses or CIDR ranges."""
+    raw = os.environ.get(ENV_TRUSTED_PROXIES, "") if raw is None else raw
+    raw = raw.strip()
+    if not raw:
+        return None
+    if raw.lower() == "none":
+        return ()
+    try:
+        return tuple(ipaddress.ip_network(part.strip(), strict=False)
+                     for part in raw.split(",") if part.strip())
+    except ValueError as error:
+        raise ValueError(f"{ENV_TRUSTED_PROXIES}: {error}") from None
+
+
+def _peer_is_trusted(peer: str, networks: tuple[Network, ...]) -> bool:
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    if address.version == 6 and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return any(address in network for network in networks)
 
 
 def _endpoint_mark(surface: WatermarkSet) -> str:

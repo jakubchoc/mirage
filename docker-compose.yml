@@ -37,6 +37,8 @@ services:
     environment:
       <<: *llm-env
       MIRAGE_WATERMARK_TTL_DAYS: "${MIRAGE_WATERMARK_TTL_DAYS:-90}"
+      # Who may set CF-Connecting-IP. Unset: the edge slows nobody (see DEPLOY.md).
+      MIRAGE_TRUSTED_PROXIES: "${MIRAGE_TRUSTED_PROXIES:-}"
     ports:
       - "${MIRAGE_EDGE_BIND:-0.0.0.0}:8080:8080"
     volumes:
@@ -65,6 +67,7 @@ services:
       MIRAGE_NOTIFY_WEBHOOK: "${MIRAGE_NOTIFY_WEBHOOK:-}"
       MIRAGE_AUTONOMY: "${MIRAGE_AUTONOMY:-advise}"
       MIRAGE_APPROVAL: "${MIRAGE_APPROVAL:-auto}"
+      MIRAGE_CONSOLE_HOSTS: "${MIRAGE_CONSOLE_HOSTS:-}"
     ports:
       - "127.0.0.1:8600:8600"
     volumes:

@@ -6,11 +6,13 @@ tarpit), so nothing is tipped off while the operator decides.
 import unittest
 
 from mirage.appmodel import learn
-from mirage.approval import ApprovalLedger, Mode, State, from_env, requires_approval
+from mirage.approval import (
+    APPROVAL_LIFETIME_SECONDS, MAX_SUBJECTS, ApprovalLedger, Mode, State, from_env, requires_approval,
+)
 from mirage.detector import Signal, Verdict
 from mirage.engine import Detection
 from mirage.fingerprint import Request
-from mirage.response import Responder, Stance
+from mirage.response import Responder, Stance, subject_of
 
 
 def _committed_detection(actor: str = "actor-1") -> Detection:
@@ -69,6 +71,92 @@ class LedgerTest(unittest.TestCase):
 
     def test_approve_unknown_actor_is_a_no_op(self):
         self.assertFalse(ApprovalLedger(Mode.SUPERVISED).approve("ghost"))
+
+    def test_an_approval_covers_every_stance_up_to_it(self):
+        ledger = ApprovalLedger(Mode.SUPERVISED)
+        ledger.clear_for("a", Stance.DECOY, "committed act")
+        ledger.approve("a")
+        self.assertTrue(ledger.clear_for("a", Stance.SLOW, "sustained"))
+        self.assertTrue(ledger.clear_for("a", Stance.DECOY, "committed act"))
+
+    def test_a_lower_proposal_does_not_reset_a_pending_higher_one(self):
+        """One attacker cut into several sessions proposes several stances at
+        once; that is one question for the operator, at the highest of them."""
+        ledger = ApprovalLedger(Mode.SUPERVISED)
+        ledger.clear_for("a", Stance.DECOY, "committed act")
+        ledger.clear_for("a", Stance.SLOW, "sustained")
+        (pending,) = ledger.pending()
+        self.assertEqual(pending.proposed, Stance.DECOY)
+
+    def test_a_pending_escalation_keeps_what_was_already_cleared(self):
+        ledger = ApprovalLedger(Mode.SUPERVISED)
+        ledger.clear_for("a", Stance.SLOW, "sustained")
+        ledger.approve("a")
+        self.assertFalse(ledger.clear_for("a", Stance.DECOY, "committed act"))
+        self.assertTrue(ledger.clear_for("a", Stance.SLOW, "sustained"))    # still slowed while you decide
+        ledger.decline("a")                                                 # no to the decoy
+        self.assertTrue(ledger.clear_for("a", Stance.SLOW, "sustained"))
+        self.assertFalse(ledger.clear_for("a", Stance.DECOY, "committed act"))
+
+    def test_declining_with_nothing_pending_withdraws_the_approval(self):
+        ledger = ApprovalLedger(Mode.SUPERVISED)
+        ledger.clear_for("a", Stance.SLOW, "sustained")
+        ledger.approve("a")
+        ledger.decline("a")
+        self.assertFalse(ledger.clear_for("a", Stance.SLOW, "sustained"))
+
+    def test_an_approval_lapses_and_asks_again(self):
+        ledger = ApprovalLedger(Mode.SUPERVISED)
+        ledger.clear_for("a", Stance.SLOW, "sustained", now=0.0)
+        ledger.approve("a", now=10.0)
+        self.assertTrue(ledger.clear_for("a", Stance.SLOW, "sustained", now=10.0 + APPROVAL_LIFETIME_SECONDS))
+        later = 11.0 + APPROVAL_LIFETIME_SECONDS
+        self.assertFalse(ledger.clear_for("a", Stance.SLOW, "sustained", now=later))
+        self.assertEqual(ledger.status("a"), State.PENDING)
+
+    def test_the_ledger_is_bounded(self):
+        ledger = ApprovalLedger(Mode.SUPERVISED)
+        for index in range(MAX_SUBJECTS + 50):
+            ledger.clear_for(f"198.51.100.{index}", Stance.SLOW, "sustained", now=float(index))
+        self.assertEqual(len(ledger.pending()), MAX_SUBJECTS)
+        self.assertIsNone(ledger.status("198.51.100.0"))                     # oldest dropped
+        self.assertEqual(ledger.status(f"198.51.100.{MAX_SUBJECTS + 49}"), State.PENDING)
+
+
+class SubjectTest(unittest.TestCase):
+    """An approval follows the attacker, not the row label he happens to have."""
+
+    def detection(self, actor: str, src: str) -> Detection:
+        verdict = Verdict(is_attacker=True, score=0.95, mode="injection",
+                          signals=(Signal("injection_payloads", 0.9, "payloads carried"),))
+        return Detection(actor, [Request(f"/x?id=1'+OR+1=1--#{i}", 200, float(i), src) for i in range(6)], verdict)
+
+    def test_one_address_is_one_decision_however_it_is_labelled(self):
+        ledger = ApprovalLedger(Mode.SUPERVISED)
+        responder = _responder(ledger)
+        responder.respond(self.detection("actor 02", "203.0.113.9"))
+        responder.respond(self.detection("actor 05", "203.0.113.9"))
+        (pending,) = ledger.pending()
+        self.assertEqual(pending.actor, "203.0.113.9")
+        ledger.approve("203.0.113.9")
+        # the window moved and the same attacker is now "actor 09": still cleared
+        self.assertEqual(responder.respond(self.detection("actor 09", "203.0.113.9")).stance, Stance.DECOY)
+
+    def test_a_label_reused_by_someone_else_inherits_nothing(self):
+        ledger = ApprovalLedger(Mode.SUPERVISED)
+        responder = _responder(ledger)
+        responder.respond(self.detection("actor 02", "203.0.113.9"))
+        ledger.approve("203.0.113.9")
+        other = responder.respond(self.detection("actor 02", "198.51.100.7"))
+        self.assertEqual(other.stance, Stance.WARN)
+        self.assertEqual(other.awaiting, Stance.DECOY)
+
+    def test_without_an_address_the_label_is_the_subject(self):
+        self.assertEqual(subject_of(self.detection("actor 04", "")), "actor 04")
+        mixed = Detection("actor 06", [Request("/a", 200, 0.0, "203.0.113.9"),
+                                       Request("/b", 200, 1.0, "198.51.100.7")],
+                          Verdict(True, 0.9, "recon", ()))
+        self.assertEqual(subject_of(mixed), "actor 06")
 
 
 class ResponderGateTest(unittest.TestCase):

@@ -17,9 +17,11 @@ from __future__ import annotations
 import html
 import statistics
 import time
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+from .actuator import Enforcement
 from .campaign import correlate, labels_by_actor
 from .fingerprint import SENSITIVE_PATH, Request
 from .incident import Incident
@@ -27,6 +29,7 @@ from .response import Stance
 from .tripwire import Touch
 
 if TYPE_CHECKING:
+    from .actuator import Outcome
     from .brain import Assessment
     from .evidence import EvidencePackage
     from .verifier import Verification
@@ -75,13 +78,24 @@ def _section(icon: str, title: str, body: str) -> str:
 _STANCE_CLASS = {Stance.WARN: "warn", Stance.SLOW: "slow", Stance.DECOY: "decoy"}
 
 
+@dataclass(frozen=True)
+class Posture:
+    """How this running MIRAGE is set to act — shown at the top of the console in
+    words the operator can check against what he then sees happen."""
+    supervised: bool                      # False: acts on its own; True: asks first
+    edge_enforcing: bool | None = None    # None: not known yet
+
+
 def render(incidents: list[Incident], refresh_seconds: int = 0,
            assessments: dict[str, Assessment] | None = None,
            evidence: dict[str, EvidencePackage] | None = None,
            decoy_previews: dict[str, tuple[str, str]] | None = None,
            verifications: dict[str, Verification] | None = None,
-           live: bool = False, approvals: list | None = None) -> str:
+           live: bool = False, approvals: list | None = None,
+           enforcement: dict[str, Outcome] | None = None, csrf_token: str = "",
+           posture: Posture | None = None) -> str:
     assessments = assessments or {}
+    enforcement = enforcement or {}
     evidence = evidence or {}
     decoy_previews = decoy_previews or {}
     verifications = verifications or {}
@@ -93,22 +107,55 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
                   campaign_of.get(incident.detection.actor),
                   evidence.get(incident.detection.actor),
                   decoy_previews.get(incident.detection.actor),
-                  verifications.get(incident.detection.actor), live)
+                  verifications.get(incident.detection.actor), live,
+                  enforcement.get(incident.detection.actor))
         for index, incident in enumerate(incidents)
     ) or _empty()
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
     return _PAGE.format(refresh=refresh, nav=_nav(), flagged=flagged, total=len(incidents),
                         campaigns=_campaign_pill(campaigns), rows=rows,
-                        approvals=_approvals_banner(approvals or []))
+                        approvals=_approvals_banner(approvals or [], csrf_token),
+                        posture=_posture_bar(posture))
 
 
-def _approvals_banner(pending: list) -> str:
+def _posture_bar(posture: Posture | None) -> str:
+    """The standing answer to "what will MIRAGE do, and will it ask me first?"."""
+    if posture is None:
+        return ""
+    if posture.supervised:
+        mode = ("ask", "Asks you first",
+                "slowing or decoying an attacker waits for your Approve; until then he sees no change",
+                "MIRAGE_APPROVAL=supervised")
+    else:
+        mode = ("auto", "Acts on its own",
+                "a confirmed attacker is slowed and decoyed without asking you",
+                "MIRAGE_APPROVAL=auto")
+    items = [_posture_item("Response mode", *mode)]
+    if posture.edge_enforcing is True:
+        items.append(_posture_item("Edge", "on", "Connected",
+                                   "a decided slow-down is carried out on the attacker's requests"))
+    elif posture.edge_enforcing is False:
+        items.append(_posture_item("Edge", "off", "Not enforcing",
+                                   "decisions are shown here, but nothing is slowed",
+                                   "MIRAGE_TRUSTED_PROXIES"))
+    return f'<div class="posture">{"".join(items)}</div>'
+
+
+def _posture_item(key: str, kind: str, state: str, meaning: str, setting: str = "") -> str:
+    setting = f' <code>{html.escape(setting)}</code>' if setting else ""
+    return (f'<div class="posture-item {kind}"><span class="posture-key">{html.escape(key)}</span>'
+            f'<b>{html.escape(state)}</b><span class="posture-what">— {html.escape(meaning)}{setting}</span></div>')
+
+
+def _approvals_banner(pending: list, csrf_token: str = "") -> str:
     """In supervised mode, the operator's go/no-go on each held consequential
-    action. Posts to the localhost console only — there is no network approval."""
+    action. Posts to the localhost console only — there is no network approval —
+    and carries this console's own token, so another page cannot post it for him."""
     if not pending:
         return ""
     cards = "".join(
         f'<form method="post" class="appr">'
+        f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
         f'<span class="appr-txt"><b>{html.escape(request.actor)}</b> — proposes '
         f'<b>{request.proposed.name}</b>: {html.escape(request.rationale)}</span>'
         f'<button class="ok" formaction="/approve/{quote(request.actor)}">Approve</button>'
@@ -148,7 +195,8 @@ def _icon(name: str) -> str:
 def _incident(incident: Incident, index: int, assessment: Assessment | None,
               campaign: str | None, package: EvidencePackage | None = None,
               decoy_preview: tuple[str, str] | None = None,
-              verification: Verification | None = None, live: bool = False) -> str:
+              verification: Verification | None = None, live: bool = False,
+              enforcement: Outcome | None = None) -> str:
     detection = incident.detection
     verdict = detection.verdict
     stats = _session_stats(detection.requests)
@@ -178,8 +226,8 @@ def _incident(incident: Incident, index: int, assessment: Assessment | None,
       <tr class="detail" id="detail-{index}"><td colspan="{_COLUMNS}">
         {_analyst(assessment, incident.response.label if incident.response else None, verification)}
         {_section("search", "How MIRAGE reached this",
-                  f'<ol class="reasoning">{_reasoning(incident, campaign, verification)}</ol>')}
-        {_section("shield-alert", "Response taken", f'<div class="story">{_story(incident)}</div>')}
+                  f'<ol class="reasoning">{_reasoning(incident, campaign, verification, enforcement)}</ol>')}
+        {_section("shield-alert", "Response taken", f'<div class="story">{_story(incident, enforcement)}</div>')}
         {_decoy_preview_section(decoy_preview)}
         {_section("eye", "What the decoy revealed", _intel(incident))}
         {_evidence_section(package, live)}
@@ -280,20 +328,53 @@ def _response_badge(incident: Incident) -> str:
     return f'<span class="resp {_STANCE_CLASS[response.stance]}">{response.label}</span>'
 
 
-def _story(incident: Incident) -> str:
+def _story(incident: Incident, enforcement: Outcome | None = None) -> str:
     response = incident.response
     if response is None:
         return ""
     steps = [_step("warn", "Operator warned",
                    f"flagged as {incident.detection.verdict.mode} attacker — the attacker sees no change")]
     if response.stance >= Stance.SLOW:
-        steps.append(_step("slow", "Slowed down",
-                           f"our responses delayed to {response.delay_seconds:.0f}s, burning his time"))
+        steps.append(_slow_step(response.delay_seconds, enforcement))
     if response.stance is Stance.DECOY and response.decoy is not None:
         steps.append(_step("decoy", "Decoy planted",
                            f"routed to <code>{html.escape(response.decoy.path)}</code>, "
                            f"tagged <code>{html.escape(response.decoy.token)}</code>"))
     return "".join(steps)
+
+
+def _slow_step(delay_seconds: float, enforcement: Outcome | None) -> str:
+    """Deciding to slow someone is not slowing him. With a live actuator the
+    console says which of the two happened, and why."""
+    if enforcement is None:
+        return _step("slow", "Slowed down",
+                     f"our responses delayed to {delay_seconds:.0f}s, burning his time")
+    where = ", ".join(f"<code>{html.escape(address)}</code>" for address in enforcement.addresses)
+    if enforcement.state is Enforcement.ENFORCED:
+        return _step("slow", "Slowed down",
+                     f"the edge holds each request from {where} for {enforcement.delay_seconds:.0f}s "
+                     f"before it reaches the app — until {_clock(enforcement.until)} UTC, renewed while "
+                     f"the attack lasts")
+    if enforcement.state is Enforcement.PENDING:
+        return _step("slow", "Slow decided", "being handed to the edge")
+    if enforcement.state is Enforcement.LAPSED:
+        return _step("slow", "Slow decided — no longer in force",
+                     f"{where} has sent nothing hostile for longer than a hold lasts, so nothing "
+                     f"is being held now")
+    return _step("warn", "Slow decided — not enforced", {
+        Enforcement.NO_ENFORCER: f"the hold on {where} is issued, but no MIRAGE edge is enforcing "
+                                 f"directives, so his responses are not delayed. The edge acts on a "
+                                 f"client address only once it is told who may set CF-Connecting-IP "
+                                 f"(<code>MIRAGE_TRUSTED_PROXIES</code>)",
+        Enforcement.NO_ADDRESS: "this log carries no client address to hold",
+        Enforcement.MIXED_SOURCES: f"this session blends several addresses ({where}), so no single "
+                                   f"one is proven hostile — run <code>watch --group-by ip</code> to "
+                                   f"judge each address on its own",
+        Enforcement.SHARED_ADDRESS: f"{where} also shows normal traffic that is not just the lead-in "
+                                    f"to this attack — holding the address would slow that too",
+        Enforcement.AT_CAPACITY: "the directive store is full, so no new hold could be issued",
+        Enforcement.UNAVAILABLE: "the directive store could not be written",
+    }[enforcement.state])
 
 
 def _step(kind: str, title: str, detail: str) -> str:
@@ -303,7 +384,8 @@ def _step(kind: str, title: str, detail: str) -> str:
 
 
 def _reasoning(incident: Incident, campaign: str | None,
-               verification: Verification | None = None) -> str:
+               verification: Verification | None = None,
+               enforcement: Outcome | None = None) -> str:
     """A plain-language, step-by-step trail of how MIRAGE reached its call — built
     from the real signals the verdict and the analyst reasoned over, never invented."""
     detection = incident.detection
@@ -333,7 +415,9 @@ def _reasoning(incident: Incident, campaign: str | None,
     if response is not None and response.stance is not Stance.OBSERVE:
         actions = ["warned you"]
         if response.stance >= Stance.SLOW:
-            actions.append(f"slowed its requests to {response.delay_seconds:.0f}s")
+            held = enforcement is None or enforcement.state is Enforcement.ENFORCED
+            actions.append(f"slowed its requests to {response.delay_seconds:.0f}s" if held
+                           else "decided to slow it, which is not being enforced")
         if response.stance is Stance.DECOY and response.decoy is not None:
             actions.append("planted a decoy made just for it")
         steps.append("Acted one rung at a time: " + ", then ".join(actions) + " (shown below).")
@@ -377,7 +461,19 @@ def _actor_cell(detection, campaign: str | None) -> str:
     tag = f'<span class="campaign">campaign {html.escape(campaign)}</span>' if campaign else ""
     origin = f'<div class="origin">{html.escape(detection.source)}</div>' if detection.source else ""
     seen = f'<div class="seen">seen {identity.sightings}×</div>' if identity is not None else ""
-    return f"{name}{tag}{origin}{seen}"
+    return f"{name}{tag}{_held_tag(detection.requests)}{origin}{seen}"
+
+
+def _held_tag(requests: list[Request]) -> str:
+    """Mark a session whose requests the edge itself held or refused. Its pace
+    and status codes are partly our doing, so it can read as slow, quiet — even
+    CLEAN — while being the attacker we are holding."""
+    held = sum(request.enforced for request in requests)
+    if not held:
+        return ""
+    return (f'<span class="held" title="The edge held or refused {held} of this session\'s '
+            f'{len(requests)} requests on a slow directive, so its timing and status codes '
+            f'reflect our hold, not only the client.">held by MIRAGE</span>')
 
 
 def _session_stats(requests: list[Request]) -> dict[str, float]:
@@ -454,6 +550,9 @@ _PAGE = """<!doctype html>
   .actor .seen {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:11px;
                   color:var(--muted-foreground); margin-top:2px; }}
   .actor .origin {{ font-size:11px; color:var(--muted-foreground); margin-top:2px; }}
+  .actor .held {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:10px; font-weight:600;
+                  margin-left:8px; padding:1px 6px; border-radius:999px; color:var(--slow);
+                  border:1px solid color-mix(in oklch, var(--slow) 45%, var(--border)); }}
   .actor .campaign {{ font-family:ui-sans-serif,system-ui,sans-serif; font-size:10px; font-weight:600;
                       margin-left:8px; padding:1px 7px; border-radius:999px; vertical-align:middle;
                       color:var(--slow); border:1px solid color-mix(in oklch, var(--slow) 40%, var(--border)); }}
@@ -559,6 +658,16 @@ _PAGE = """<!doctype html>
   .approvals button.no {{ color:var(--warn);
                           border-color:color-mix(in oklch, var(--warn) 45%, var(--border)); }}
   .approvals button:hover {{ background:var(--accent); }}
+  .posture {{ display:flex; flex-wrap:wrap; gap:6px 28px; padding:10px 24px;
+              border-bottom:1px solid var(--border); background:var(--muted); font-size:13px; }}
+  .posture-item {{ display:flex; align-items:baseline; gap:8px; }}
+  .posture-key {{ font-size:11px; text-transform:uppercase; letter-spacing:0.04em;
+                  color:var(--muted-foreground); font-weight:500; }}
+  .posture-item.ask b, .posture-item.off b {{ color:var(--warn); }}
+  .posture-item.auto b, .posture-item.on b {{ color:var(--slow); }}
+  .posture-what {{ color:var(--muted-foreground); }}
+  .posture code {{ font-family:ui-monospace,Menlo,monospace; font-size:12px; background:var(--background);
+                   border:1px solid var(--border); border-radius:4px; padding:0 4px; }}
 </style></head>
 <body>
   <aside>
@@ -573,6 +682,7 @@ _PAGE = """<!doctype html>
       {campaigns}
       <span class="count"><b>{flagged}</b> / {total} flagged</span>
     </div>
+    {posture}
     {approvals}
     <div class="wrap">
       <div class="panel">

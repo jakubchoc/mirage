@@ -10,11 +10,16 @@ import unittest
 from pathlib import Path
 
 from mirage.closures import (
-    MAX_REQUESTS, STANDING_SECONDS, Announcer, ClosureRefused, Closures, Outcome, State,
+    EVERYONE, MAX_ADDRESSES, MAX_REQUESTS, STANDING_SECONDS, Announcer, ClosureRefused, Closures, Outcome,
+    State,
 )
-from mirage.directives import CAN_BLOCK, MAX_CLOSED_PATHS, DirectiveStore
+from mirage.directives import (
+    CAN_BLOCK, CAN_BLOCK_CLIENT, MAX_CLIENT_CLOSURES, MAX_CLOSED_PATHS, DirectiveStore, Kind,
+)
 
 PATH = "/api/orders"
+ATTACKER, SECOND, OTHER = "203.0.113.9", "203.0.113.40", "198.51.100.7"
+BOTH = tuple(sorted((ATTACKER, SECOND)))
 
 
 class Clock:
@@ -27,6 +32,7 @@ class Clock:
 
 class Case(unittest.TestCase):
     autonomous = False
+    everyone = False      # may an acting agent close a path for everyone, not just for the attacker?
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -35,7 +41,8 @@ class Case(unittest.TestCase):
         self.path = Path(self.tmp) / "directives.db"
         self.store = DirectiveStore(self.path, clock=self.clock)
         self.addCleanup(self.store.close)
-        self.closures = Closures(self.store, agent_may_act=self.autonomous)
+        self.closures = Closures(self.store, agent_may_act=self.autonomous,
+                                 agent_closes_everyone=self.everyone)
 
     def ask(self, path: str = PATH, **options) -> Outcome:
         options.setdefault("reason", "SQL injection in id")
@@ -127,14 +134,17 @@ class AdvisorTests(Case):
             for index, (path, state, minutes) in enumerate(
                     [("/", "proposed", 15), ("/Not/Canonical/", "proposed", 15),
                      ("/ok", "no-such-state", 15), ("/ok2", "proposed", 6000)]):
-                raw.execute("INSERT INTO closure_requests VALUES (?, ?, 0, ?, 'r', 'x', ?, ?, ?)",
+                raw.execute("INSERT INTO closure_requests (id, path, subtree, state, reason, by, minutes,"
+                            " created_at, expires_at) VALUES (?, ?, 0, ?, 'r', 'x', ?, ?, ?)",
                             (f"{index:016x}", path, state, minutes, self.clock.now, self.clock.now + 900))
         raw.close()
         self.assertEqual(self.waiting(), [])
 
 
 class AutonomousTests(Case):
+    """An agent the operator has allowed to close a path for everyone."""
     autonomous = True
+    everyone = True
 
     def test_an_agent_closes_by_itself(self):
         self.assertEqual(self.ask(), Outcome.CLOSED)
@@ -182,6 +192,196 @@ class AutonomousTests(Case):
         self.closures.agent_may_act = False
         self.assertEqual(self.ask("/other"), Outcome.PROPOSED)
         self.assertEqual(self.closed(), [])
+
+
+class AttackerReachTests(Case):
+    """Autonomous with the default reach: an agent closes a path to the attacker
+    by itself — on all his addresses — and only asks to close it for everyone."""
+    autonomous = True
+
+    def test_an_agent_closes_it_to_the_attacker_on_all_his_addresses(self):
+        asked = self.closures.request(PATH, reason="SQL injection in id", by="agent 03",
+                                      addresses=[ATTACKER, SECOND])
+        self.assertEqual(asked.outcome, Outcome.CLOSED)
+        closure, = self.closures.active()
+        self.assertEqual((closure.path, closure.addresses), (PATH, BOTH))
+        self.assertEqual([directive.kind for directive in self.store.active()], [Kind.BLOCK_CLIENT_PATH] * 2)
+        self.assertEqual(self.waiting(), [])
+
+    def test_closing_it_for_everyone_still_waits_for_the_operator(self):
+        self.assertEqual(self.ask(), Outcome.PROPOSED)
+        self.assertEqual(self.closed(), [])
+        self.assertFalse(self.closures.agent_closes_everyone)
+
+    def test_it_takes_none_of_the_room_kept_for_closures_for_everyone(self):
+        for index in range(MAX_CLOSED_PATHS):
+            self.closures.close(f"/p/{index}")
+        self.assertEqual(self.ask(addresses=ATTACKER), Outcome.CLOSED)
+
+    def test_the_closure_follows_him_to_another_address_for_the_time_it_has_left(self):
+        self.ask(addresses=ATTACKER, minutes=10)
+        closure, = self.closures.active()
+        self.clock.now += 120
+        self.assertEqual(self.closures.widen(closure, [SECOND, "not an address", ATTACKER]), (SECOND,))
+        wider, = self.closures.active()
+        self.assertEqual((wider.addresses, wider.group, wider.until), (BOTH, closure.group, closure.until))
+
+    def test_a_closure_for_everyone_has_nobody_to_follow(self):
+        closure = self.closures.close(PATH)
+        self.assertEqual(self.closures.widen(closure, [SECOND]), ())
+
+    def test_reopening_lifts_it_from_all_his_addresses_and_it_stays_open(self):
+        self.ask(addresses=[ATTACKER, SECOND])
+        self.assertEqual(self.closures.reopen(PATH, scope=SECOND), 1)
+        self.assertEqual(self.store.active(), ())
+        self.assertEqual(self.ask(addresses=ATTACKER), Outcome.OVERRULED)
+        self.assertEqual(self.ask(addresses=[SECOND, OTHER]), Outcome.OVERRULED)
+        self.assertEqual(self.closed(), [])
+
+    def test_his_no_to_one_attacker_also_stands_against_closing_it_for_everyone(self):
+        self.closures = Closures(self.store, agent_may_act=True, agent_closes_everyone=True)
+        self.ask(addresses=ATTACKER)
+        self.closures.reopen(PATH)
+        self.assertEqual(self.ask(), Outcome.OVERRULED)
+
+    def test_but_another_attacker_on_the_same_path_is_a_separate_matter(self):
+        self.ask(addresses=ATTACKER)
+        self.closures.reopen(PATH)
+        self.assertEqual(self.ask(addresses=OTHER), Outcome.CLOSED)
+        closure, = self.closures.active()
+        self.assertEqual(closure.addresses, (OTHER,))
+
+    def test_his_no_to_everyone_does_not_forbid_the_gentler_reach(self):
+        self.closures.close(PATH)
+        self.closures.reopen(PATH)
+        self.assertEqual(self.ask(addresses=ATTACKER), Outcome.CLOSED)
+
+    def test_following_skips_an_address_the_operator_spared(self):
+        self.ask(addresses=ATTACKER)
+        self.closures.reopen(PATH)
+        self.ask(addresses=OTHER)
+        closure, = self.closures.active()
+        self.assertEqual(self.closures.widen(closure, [ATTACKER, SECOND]), (SECOND,))
+
+    def test_two_attackers_on_one_path_are_two_closures(self):
+        self.ask(addresses=ATTACKER)
+        self.ask(addresses=OTHER)
+        self.assertEqual(sorted(closure.addresses for closure in self.closures.active()),
+                         [(OTHER,), (ATTACKER,)])
+        self.assertEqual(self.closures.reopen(PATH, scope=ATTACKER), 1)
+        closure, = self.closures.active()
+        self.assertEqual(closure.addresses, (OTHER,))
+
+    def test_asking_again_with_one_more_address_is_the_same_closure(self):
+        self.ask(addresses=ATTACKER)
+        first, = self.closures.active()
+        self.ask(addresses=[ATTACKER, SECOND])
+        again, = self.closures.active()
+        self.assertEqual((again.group, again.addresses), (first.group, BOTH))
+
+    def test_all_of_him_or_none_when_there_is_no_room(self):
+        many = [f"10.0.{block}.{host}" for block in range(2) for host in range(1, MAX_ADDRESSES + 1)]
+        self.assertEqual(self.ask("/a", addresses=many[:MAX_ADDRESSES]), Outcome.CLOSED)
+        self.assertEqual(self.ask("/b", addresses=many[MAX_ADDRESSES:MAX_CLIENT_CLOSURES - 1]), Outcome.CLOSED)
+        self.assertEqual(len(self.store.active()), MAX_CLIENT_CLOSURES - 1)
+        self.assertEqual(self.ask("/c", addresses=[ATTACKER, SECOND]), Outcome.REFUSED)
+        self.assertEqual(len(self.store.active()), MAX_CLIENT_CLOSURES - 1)
+        self.assertEqual(sorted(self.closed()), ["/a", "/b"])
+
+    def test_what_is_not_an_address_is_refused(self):
+        for bad in ("not-an-ip", "203.0.113.9; DROP", ["203.0.113.9", "/api"]):
+            with self.assertRaises(ValueError, msg=bad):
+                self.closures.request(PATH, reason="r", by="agent 03", addresses=bad)
+        with self.assertRaises(ValueError):
+            self.closures.close(PATH, addresses=[f"10.1.0.{host}" for host in range(1, MAX_ADDRESSES + 2)])
+        self.assertEqual(self.store.active(), ())
+        self.assertEqual(self.waiting(), [])
+
+
+class AttackerAdvisorTests(Case):
+    """Not autonomous: even the gentle reach is only proposed."""
+
+    def test_an_agent_proposes_and_the_proposal_names_the_attacker(self):
+        asked = self.closures.request(PATH, reason="SQL injection in id", by="agent 03", addresses=ATTACKER)
+        self.assertEqual(asked.outcome, Outcome.PROPOSED)
+        self.assertEqual(self.store.active(), ())
+        proposal, = self.closures.proposals()
+        self.assertEqual(proposal.addresses, (ATTACKER,))
+
+    def test_the_operator_closes_it_to_the_attacker(self):
+        self.ask(addresses=[ATTACKER, SECOND])
+        closure = self.closures.accept(self.closures.proposals()[0].id)
+        self.assertEqual(closure.addresses, BOTH)
+        self.assertEqual(self.waiting(), [])
+        self.assertEqual(self.ask(addresses=ATTACKER), Outcome.CLOSED)       # the agent may keep it closed
+        self.assertEqual(len(self.closures.active()), 1)
+
+    def test_or_closes_it_for_everyone_instead(self):
+        self.ask(addresses=ATTACKER)
+        closure = self.closures.accept(self.closures.proposals()[0].id, everyone=True)
+        self.assertEqual(closure.addresses, ())
+        self.assertEqual([directive.kind for directive in self.store.active()], [Kind.BLOCK_PATH])
+        self.assertEqual(self.waiting(), [])
+
+    def test_a_proposal_for_the_attacker_and_one_for_everyone_stand_side_by_side(self):
+        self.ask(addresses=ATTACKER)
+        self.ask()
+        self.assertEqual(sorted(proposal.addresses for proposal in self.closures.proposals()),
+                         [(), (ATTACKER,)])
+
+    def test_asking_again_from_one_more_address_is_still_one_proposal(self):
+        self.ask(addresses=ATTACKER)
+        first, = self.closures.proposals()
+        self.ask(addresses=[ATTACKER, SECOND])
+        again, = self.closures.proposals()
+        self.assertEqual((again.id, again.addresses), (first.id, BOTH))
+
+    def test_dismissing_it_stands(self):
+        self.ask(addresses=ATTACKER)
+        self.assertTrue(self.closures.dismiss(self.closures.proposals()[0].id))
+        self.assertEqual(self.ask(addresses=ATTACKER), Outcome.OVERRULED)
+        self.assertEqual(self.store.active(), ())
+
+    def test_the_operator_names_his_addresses_himself(self):
+        closure = self.closures.close(PATH, addresses=f"{ATTACKER}, {SECOND}", minutes=5)
+        self.assertEqual((closure.addresses, closure.until - closure.since), (BOTH, 300.0))
+        self.assertEqual(self.closures.reopen(PATH, scope=EVERYONE), 0)      # that is another closure
+        self.assertEqual(self.closures.reopen(PATH, scope=OTHER), 0)         # and so is another attacker's
+        self.assertEqual(self.closures.reopen(PATH, scope=closure.group), 1)
+        self.assertEqual(self.store.active(), ())
+        reopened, = self.closures.proposals()
+        self.assertEqual((reopened.state, reopened.addresses), (State.REOPENED, BOTH))
+
+    def test_reopen_all_lifts_both_reaches(self):
+        self.closures.close(PATH)
+        self.closures.close(PATH, addresses=ATTACKER)
+        self.closures.close("/admin", addresses=OTHER, subtree=True)
+        self.assertEqual(self.closures.reopen_all(), 3)
+        self.assertEqual(self.store.active(), ())
+
+    def test_a_planted_row_with_bad_addresses_is_ignored(self):
+        with self.store.session() as db:
+            for index, addresses in enumerate(("nonsense", "203.0.113.9 203.0.113.9", "203.0.113.9 10.0.0.1")):
+                db.execute("INSERT INTO closure_requests VALUES (?, ?, 0, 'proposed', 'r', 'x', 15, ?, ?, ?)",
+                           (f"{index:016x}", f"/planted/{index}", self.clock.now, self.clock.now + 600, addresses))
+        self.assertEqual(self.closures.proposals(), ())
+
+    def test_a_store_from_before_reaches_keeps_its_rows(self):
+        raw = sqlite3.connect(str(self.path))
+        with raw:
+            raw.execute("DROP TABLE closure_requests")
+            raw.execute("CREATE TABLE closure_requests (id TEXT PRIMARY KEY, path TEXT NOT NULL,"
+                        " subtree INTEGER NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, by TEXT NOT NULL,"
+                        " minutes REAL NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL,"
+                        " UNIQUE (path, subtree))")
+            raw.execute("INSERT INTO closure_requests VALUES ('00000000000000aa', '/old', 0, 'proposed', 'r',"
+                        " 'agent 01', 15, ?, ?)", (self.clock.now, self.clock.now + 600))
+        raw.close()
+        closures = Closures(self.store)
+        proposal, = closures.proposals()
+        self.assertEqual((proposal.path, proposal.addresses), ("/old", ()))
+        closures.request("/old", reason="r", by="agent 01", addresses=ATTACKER)   # the old UNIQUE is gone
+        self.assertEqual(len(closures.proposals()), 2)
 
 
 class OperatorTests(Case):
@@ -259,9 +459,46 @@ class AnnouncerTests(Case):
         store, not the code that wrote to it."""
         other = DirectiveStore(self.path, clock=self.clock)
         self.addCleanup(other.close)
-        Closures(other, agent_may_act=True).request(PATH, reason="r", by="agent 09")
+        Closures(other, agent_may_act=True, agent_closes_everyone=True).request(PATH, reason="r", by="agent 09")
         self.announcer.poll()
         self.assertEqual(self.kinds(), ["path_closed"])
+
+    def test_a_closure_for_one_attacker_says_who_and_that_nobody_else_is_affected(self):
+        self.store.beat(CAN_BLOCK_CLIENT)
+        self.closures.close(PATH, addresses=ATTACKER, reason="SQL injection in id")
+        self.announcer.poll()
+        message = self.told[0][1]
+        for part in ("PATH CLOSED /api/orders to one attacker (203.0.113.9)", "everyone else is unaffected",
+                     "SQL injection in id", "python -m mirage reopen /api/orders --attacker 203.0.113.9"):
+            self.assertIn(part, message)
+        self.assertNotIn("NOT ENFORCED", message)
+
+    def test_an_edge_that_does_not_know_clients_is_not_enforcing_it(self):
+        self.store.beat(CAN_BLOCK)
+        self.closures.close(PATH, addresses=ATTACKER)
+        self.announcer.poll()
+        self.assertIn("NOT ENFORCED", self.told[0][1])
+        self.assertIn("MIRAGE_TRUSTED_PROXIES", self.told[0][1])
+
+    def test_following_him_to_a_new_address_is_announced(self):
+        """Nothing is closed unseen — not even one more address of an attacker
+        the path is already closed to."""
+        closure = self.closures.close(PATH, addresses=ATTACKER)
+        self.announcer.poll()
+        self.closures.widen(closure, [SECOND])
+        self.announcer.poll()
+        self.announcer.poll()
+        self.assertEqual(self.kinds(), ["path_closed", "path_closure_widened"])
+        self.assertIn(SECOND, self.told[1][1])
+        self.closures.reopen(PATH)
+        self.announcer.poll()
+        self.assertEqual(self.kinds(), ["path_closed", "path_closure_widened", "path_reopened"])
+
+    def test_a_proposal_for_one_attacker_names_him(self):
+        self.ask(addresses=[ATTACKER, SECOND])
+        self.announcer.poll()
+        self.assertIn(f"to one attacker ({', '.join(BOTH)})", self.told[0][1])
+        self.assertIn("Nothing is closed", self.told[0][1])
 
     def test_expiry_is_announced_too(self):
         self.closures.close(PATH, minutes=1)

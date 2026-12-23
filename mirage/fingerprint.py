@@ -17,6 +17,8 @@ import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from .answers import Answer
+
 SENSITIVE_PATH = re.compile(
     r"admin|login|\.git|\.env|backup|wp-|phpmyadmin|secret|config|api|hidden|server-status"
 )
@@ -76,6 +78,10 @@ class Request:
     # console do, so that MIRAGE never mistakes its own effect for the client's
     # behavior, and can count what a closure turned away.
     enforced: str = field(default="", compare=False, repr=False)
+    # What the app answered, when the log says (mirage.answers): body size, time
+    # taken, names of tell-tale patterns. No feature reads it — the fingerprint
+    # describes how a client behaves, not how the app copes.
+    answer: Answer | None = field(default=None, compare=False, repr=False)
 
 
 def extract_features(requests: list[Request]) -> Vector:

@@ -56,6 +56,9 @@ What the edge passes through, and what it does not:
   your app addresses to its own internal URL is made relative.
 - Responses are read whole before they are sent on. WebSockets, server-sent
   events and other long-lived streams do not pass; route those around the edge.
+- Of each response the edge notes its size, how long the app took and the names
+  of tell-tale patterns in it (a database error, a stack trace, …) in the request
+  log. It never stores a response body, in the log or anywhere else.
 - If the edge is down, the site is down. It restarts on its own under compose
   (`restart: unless-stopped`); the console can be down without affecting traffic.
 
@@ -76,6 +79,7 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the false-positive verifier on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
 | `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
 | `MIRAGE_MODE` | the mode a fresh console starts in: `deterministic` (rules only), `advisor` (AI advises, you approve) or `autonomous` (AI acts; needs a model). The console's own switch overrides it and is remembered | `advisor` with a model, `deterministic` without |
+| `MIRAGE_AGENT_CLOSES` | how far an agent may go when it closes a path by itself (Autonomous mode only): `attacker` — only to the attacker's addresses; `everyone` — it may also close a path for every client | `attacker` |
 | `MIRAGE_AUTONOMY` / `MIRAGE_APPROVAL` | older way to pick the starting mode, read only when `MIRAGE_MODE` is unset: `autonomous` (without `supervised`) starts Autonomous, `supervised` starts Advisor | `advise` / `auto` |
 | `MIRAGE_TRUSTED_PROXIES` | who may set `CF-Connecting-IP`: the addresses/CIDR ranges of the proxy in front of the edge, or `none` if clients connect directly. Until set, the edge slows nobody | unset (enforcement off) |
 | `MIRAGE_CONSOLE_HOSTS` | extra host names the console answers to, comma-separated (it always answers to `127.0.0.1`, `localhost`, `[::1]`) | unset |
@@ -224,8 +228,24 @@ from anything else (`close --propose` today) appears in the console as a proposa
 with **Close it** and **Dismiss**. A path you reopened is not closed again by an
 agent for a day, and stays listed with **Close again**.
 
-Closing a path needs no `MIRAGE_TRUSTED_PROXIES`: it is the same for every
-client. It does need the edge and the console to share `directives.db` (the
+To refuse the path only to the attacker and keep it working for everyone else,
+name one of his addresses:
+
+```bash
+docker compose exec console python -m mirage close /api/orders --attacker 203.0.113.9 --reason "SQL injection in ?id"
+docker compose exec console python -m mirage reopen /api/orders --attacker 203.0.113.9
+```
+
+`watch` then keeps the closure on all of him — other flagged sessions that behave
+as the same actor, and any flagged address that goes after the same path — and
+announces each address it adds. This reach needs the edge to know who the client
+is (`MIRAGE_TRUSTED_PROXIES`, as for slowing) and the console to run with
+`--group-by ip`; otherwise the closure is listed as not enforced. A new address
+gets its first few requests through before it is flagged, so for a hole that must
+not be touched again close the path for everyone.
+
+Closing a path for everyone needs no `MIRAGE_TRUSTED_PROXIES`: it is the same for
+every client. It does need the edge and the console to share `directives.db` (the
 `mirage-secret` volume in the compose file), and it covers only traffic that
 passes through the edge. It does not close a *different* path that reaches the
 same code (a rewrite rule, `/api/orders.json`) — close that one too.

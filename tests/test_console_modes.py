@@ -13,7 +13,7 @@ from mirage.appmodel import learn
 from mirage.approval import ApprovalLedger
 from mirage.closures import Closures
 from mirage.dashboard import Finding, Posture, Probe, render, render_vulnerabilities
-from mirage.directives import CAN_BLOCK, DirectiveStore
+from mirage.directives import CAN_BLOCK, CAN_BLOCK_CLIENT, DirectiveStore
 from mirage.engine import Engine
 from mirage.mode import ModeSwitch, OperatingMode
 from mirage.notify import Notifier
@@ -276,6 +276,108 @@ class RenderTests(unittest.TestCase):
 
     def test_findings_without_a_store_are_empty(self):
         self.assertEqual(_findings(None, []), [])
+
+
+class AttackerReachTests(Case):
+    """A path closed to the attacker only: what the console shows, and its buttons."""
+    HIS = ("203.0.113.9", "203.0.113.40")
+
+    def propose_for(self, *addresses: str):
+        self.closures.request("/api/orders", reason="SQL injection in id", by="agent 03", minutes=30,
+                              addresses=addresses)
+        return self.closures.proposals()[0]
+
+    def test_a_proposal_for_one_attacker_offers_both_reaches(self):
+        proposal = self.propose_for(*self.HIS)
+        page = self.page()
+        self.assertIn("proposes closing it to one attacker (203.0.113.40, 203.0.113.9)", page)
+        self.assertIn('name="scope" value="attacker">Close for the attacker (30 min)</button>', page)
+        self.assertIn('name="scope" value="everyone">Close for everyone</button>', page)
+        self.assertIn("refuses every address MIRAGE links to him", page)
+        self.assertIn("everyone else keeps using the path", page)
+        self.assertIn(f'name="id" value="{proposal.id}"', page)
+        self.assertEqual(self.closures.active(), ())
+
+    def test_close_for_the_attacker_closes_it_to_him_only(self):
+        proposal = self.propose_for(*self.HIS)
+        self.assertEqual(self.post("/closures/accept", f"id={proposal.id}&scope=attacker"), 303)
+        closure, = self.closures.active()
+        self.assertEqual(closure.addresses, tuple(sorted(self.HIS)))
+        page = self.page()
+        self.assertIn("answered 503 only for one attacker (203.0.113.40, 203.0.113.9)", page)
+        self.assertIn("everyone else keeps using it", page)
+        self.assertIn("Attacker only · 2 addresses</span>", page)
+        self.assertIn(f'name="scope" value="{closure.group}"', page)
+        self.assertIn("no MIRAGE edge is acting on client addresses", page)       # nothing enforces it here
+        vulnerabilities = self.page("/vulnerabilities")
+        self.assertIn("one attacker — 203.0.113.40, 203.0.113.9", vulnerabilities)
+        self.assertIn("Everyone else keeps using the path", vulnerabilities)
+        self.assertIn(f'name="scope" value="{closure.group}"', vulnerabilities)
+
+    def test_enforced_it_reads_as_closed_to_the_attacker(self):
+        self.store.beat(CAN_BLOCK, CAN_BLOCK_CLIENT)
+        self.closures.close("/api/orders", addresses=self.HIS[0])
+        self.assertIn("Closed to the attacker</span>", self.page("/vulnerabilities"))
+        self.assertIn("Enforced by the edge", self.page())
+
+    def test_close_for_everyone_is_the_operators_call(self):
+        proposal = self.propose_for(self.HIS[0])
+        self.assertEqual(self.post("/closures/accept", f"id={proposal.id}&scope=everyone"), 303)
+        closure, = self.closures.active()
+        self.assertEqual(closure.addresses, ())
+        self.assertEqual(self.closures.proposals(), ())
+        self.assertIn("answered 503 for everyone", self.page())
+
+    def test_reopen_lifts_the_closure_its_row_names_and_no_other(self):
+        self.closures.close("/api/orders", addresses=self.HIS[0])
+        self.closures.close("/api/orders")
+        his = next(closure for closure in self.closures.active() if closure.addresses)
+        self.assertIn("Closed paths (2)", self.page())
+        self.assertEqual(self.post("/reopen", f"path=%2Fapi%2Forders&scope={his.group}"), 303)
+        left, = self.closures.active()
+        self.assertEqual(left.addresses, ())
+        self.assertEqual(self.post("/reopen", "path=%2Fapi%2Forders&scope=everyone"), 303)
+        self.assertEqual(self.closures.active(), ())
+
+    def test_after_reopening_he_can_close_it_to_the_attacker_again(self):
+        self.closures.close("/api/orders", addresses=self.HIS[0], minutes=30)
+        his, = self.closures.active()
+        self.assertEqual(self.post("/reopen", f"path=%2Fapi%2Forders&scope={his.group}"), 303)
+        page = self.page()
+        self.assertIn("you reopened it to one attacker (203.0.113.9)", page)
+        self.assertIn(">Close again for the attacker (30 min)</button>", page)
+        again = self.closures.proposals()[0]
+        self.assertEqual(self.post("/closures/accept", f"id={again.id}&scope=attacker"), 303)
+        closure, = self.closures.active()
+        self.assertEqual(closure.addresses, (self.HIS[0],))
+
+    def test_a_made_up_scope_reopens_nothing(self):
+        self.closures.close("/api/orders", addresses=self.HIS[0])
+        for scope in ("nobody", "198.51.100.7", "0000000000000000", "%27%20OR%201%3D1"):
+            self.assertEqual(self.post("/reopen", f"path=%2Fapi%2Forders&scope={scope}"), 303, scope)
+        self.assertEqual(len(self.closures.active()), 1)
+
+
+class AnswerEvidenceTests(Case):
+    def test_how_it_was_found_says_what_the_apps_answers_looked_like(self):
+        for index, path in enumerate(ATTACK):
+            self.engine.add({"ts": 1_000_200.0 + index * 0.5, "src": "198.51.100.44", "method": "GET",
+                             "path": path, "status": 500, "ua": "sqlmap/1.7", "bytes": 5120 + index, "ms": 12.0,
+                             "signs": ["stack_trace", "sql_error", "<b>made up</b>"] if index % 2 else ["sql_error"]})
+        self.closures.close("/api/orders")
+        page = self.page("/vulnerabilities")
+        self.assertIn("up to 5.1 kB, slowest 12 ms", page)
+        self.assertIn('<span class="badge pending">database error text</span>'
+                      '<span class="badge pending">stack trace</span>', page)
+        self.assertIn("The answers themselves are not stored", page)
+        self.assertNotIn("made up", page)
+
+    def test_a_log_without_answers_reads_as_before(self):
+        self.closures.close("/api/orders")
+        page = self.page("/vulnerabilities")
+        self.assertIn("the app answered 500", page)
+        self.assertNotIn("slowest", page)
+        self.assertNotIn("answers showed", page)
 
 
 if __name__ == "__main__":

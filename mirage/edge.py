@@ -36,6 +36,7 @@ from .agentbait import AgentBait, AgentSignal
 from .actions.gateway import validate_id
 from .actions.blocks import BlockStore
 from .agents.capture import ResponseCapture, ResponseOrigin
+from .answers import Answer, observe
 from .detector import classify
 from .directives import MARK_BLOCKED, MARK_REFUSED, MARK_SLOW, DirectiveFeed, normalize_client
 from .fingerprint import Request
@@ -152,6 +153,7 @@ class Edge:
     # not — a closure is the same for every client.
     directive_feed: DirectiveFeed | None = field(default=None, repr=False)
     sleep: Callable[[float], None] = field(default=time.sleep, repr=False, compare=False)
+    timer: Callable[[], float] = field(default=time.monotonic, repr=False, compare=False)
     _slowed: dict[str, int] = field(init=False, default_factory=dict, repr=False)
     _slowed_lock: threading.Lock = field(default_factory=threading.Lock, init=False,
                                          repr=False, compare=False)
@@ -181,11 +183,9 @@ class Edge:
 
     def handle(self, request: dict, method: str, headers: dict[str, str], body: bytes) -> Proxied:
         request, headers = self._admit(request, headers)
-        if self._closed(request["path"]):
-            self._log({**request, "enforced": MARK_BLOCKED}, method, 503)
-            return Proxied(503, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
-                           b"service temporarily unavailable")
         client = client_address(request)
+        if self._refused(client, request["path"]):
+            return self._turn_away(request, method)
         hold = self.directive_feed.slow_seconds(client) if self.directive_feed is not None else 0.0
         if not hold:
             return self._respond(request, method, headers, body)
@@ -197,9 +197,32 @@ class Edge:
                            b"too many requests")
         try:
             self.sleep(hold)
+            # The path may have been closed while we held this request: it must not
+            # reach the app just because it arrived a moment before the closure did.
+            if self._refused(client, request["path"]):
+                return self._turn_away(request, method)
             return self._respond({**request, "enforced": MARK_SLOW}, method, headers, body)
         finally:
             self._leave_tarpit(client)
+
+    def _refused(self, client: str, raw_path: str) -> bool:
+        return self._closed(raw_path) or self._closed_for(client, raw_path)
+
+    def _turn_away(self, request: dict, method: str) -> Proxied:
+        """One answer for a path closed to everyone and for a path closed to this
+        client alone, so he cannot tell which of the two he has met."""
+        self._log({**request, "enforced": MARK_BLOCKED}, method, 503)
+        return Proxied(503, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")],
+                       b"service temporarily unavailable")
+
+    def _closed_for(self, client: str, raw_path: str) -> bool:
+        """Is this path closed to this one client? Everyone else's request for it
+        goes through untouched. Only an edge that has been told whose word to take
+        for a client's address holds such closures at all (DirectiveFeed.slows)."""
+        feed = self.directive_feed
+        if feed is None or not feed.closing_for_clients():
+            return False
+        return feed.closed_for(client, interpretations(raw_path)) is not None
 
     def _closed(self, raw_path: str) -> bool:
         """Is this a request for a closed path — under any spelling a router
@@ -254,11 +277,16 @@ class Edge:
             self._log(request, method, caught.status)
             self._capture(caught)
             return caught
+        started = self.timer()
         response = self._forward(method, request, headers, body)
+        # What the app itself sent, before we weave anything in — and nothing when
+        # the app did not answer at all (our own 502).
+        answer = (None if response.origin is ResponseOrigin.PROXY_ERROR
+                  else observe(response.headers, response.body, self.timer() - started))
         self._remember(session, request, response.status)
         if method.upper() != "HEAD":
             response = self._maybe_inject(response, session)
-        self._log(request, method, response.status)
+        self._log(request, method, response.status, answer)
         self._capture(response)
         return response
 
@@ -412,10 +440,13 @@ class Edge:
         return Proxied(200, [("Content-Type", "application/json")], _NEUTRAL_BODY, self.tarpit_seconds,
                        origin=ResponseOrigin.DECOY)
 
-    def _log(self, request: dict, method: str, status: int) -> None:
+    def _log(self, request: dict, method: str, status: int, answer: Answer | None = None) -> None:
+        """`answer` is what the app sent back (mirage.answers) — absent when the
+        edge answered by itself: a decoy, a hold it refused, a closed path."""
         if self.on_request is None:
             return
-        self.on_request({**request, "method": method, "status": status})
+        self.on_request({**request, "method": method, "status": status,
+                         **({"answer": answer} if answer is not None else {})})
 
 
 def _session_key(request: dict) -> str:

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mirage.__main__ import _apply_mode
+from mirage.__main__ import _agent_closes_everyone, _apply_mode
 from mirage.appmodel import learn
 from mirage.approval import ApprovalLedger, Mode as ApprovalMode, State
 from mirage.brain import Analyst
@@ -131,6 +131,29 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(self.approvals.pending(), [])
         self.assertIs(self.approvals.status("203.0.113.9"), State.APPROVED)
         self.assertIs(self.approvals.mode, ApprovalMode.AUTO)
+
+
+class AgentReachTests(unittest.TestCase):
+    """How far an agent may go when it closes a path by itself."""
+
+    def summary(self, **options) -> str:
+        switch = ModeSwitch(A, model_available=True, apply=lambda mode: None, **options)
+        return next(choice.summary for choice in switch.choices() if choice.mode is X)
+
+    def test_by_default_only_to_the_attacker(self):
+        text = self.summary()
+        self.assertIn("close a path to the attacker without asking", text)
+        self.assertIn("closing it for everyone still waits for you", text)
+
+    def test_for_everyone_only_when_the_operator_said_so(self):
+        self.assertIn("to the attacker or for everyone, without asking",
+                      self.summary(agent_closes_everyone=True))
+
+    def test_the_setting_has_one_spelling_that_widens_it(self):
+        self.assertTrue(_agent_closes_everyone({"MIRAGE_AGENT_CLOSES": " Everyone "}))
+        for value in ("", "attacker", "all", "yes", "true", "everyone!"):
+            self.assertFalse(_agent_closes_everyone({"MIRAGE_AGENT_CLOSES": value}), value)
+        self.assertFalse(_agent_closes_everyone({}))
 
 
 if __name__ == "__main__":

@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -57,6 +58,8 @@ from .appmodel import learn
 from .brain import Analyst, assess
 from .campaign import context_by_actor
 from .approval import Mode as ApprovalMode
+from .answers import Answer
+from .attribution import follow
 from .closures import DEFAULT_MINUTES, MAX_MINUTES, Announcer, ClosureRefused, Closures, Outcome
 from .mode import ModeSwitch, OperatingMode, remember_mode, remembered_mode, starting_mode
 from .connectors import (
@@ -169,7 +172,8 @@ def main() -> None:
     edge_cmd.add_argument("--capture-resource", default=None,
                           help="opt in to in-memory response metadata using an operator-defined resource ID")
 
-    close_cmd = commands.add_parser("close", help="close a path at the edge: 503 for everyone, for a limited time")
+    close_cmd = commands.add_parser("close", help="close a path at the edge for a limited time: 503 for "
+                                                  "everyone, or only for one attacker (--attacker)")
     close_cmd.add_argument("path", help="the path to close, e.g. /api/orders (no query string)")
     close_cmd.add_argument("--subtree", action="store_true",
                            help="also close everything beneath the path (/admin and /admin/…)")
@@ -178,12 +182,18 @@ def main() -> None:
                                 "closing again extends it")
     close_cmd.add_argument("--reason", default="closed by the operator (command line)",
                            help="why — shown in the console and kept in the history")
+    close_cmd.add_argument("--attacker", action="append", default=None, metavar="ADDRESS[,ADDRESS…]",
+                           help="close it only to this attacker: name his addresses (repeat, or separate "
+                                "with commas); everyone else keeps using the path, and addresses MIRAGE "
+                                "later links to him are added. Needs an edge that knows client addresses")
     close_cmd.add_argument("--propose", action="store_true",
                            help="do not close it: file a proposal the operator decides in the console")
 
     reopen_cmd = commands.add_parser("reopen", help="reopen a closed path now")
     reopen_cmd.add_argument("path", nargs="?", default=None)
     reopen_cmd.add_argument("--all", action="store_true", help="reopen every closed path at once")
+    reopen_cmd.add_argument("--attacker", default=None, metavar="ADDRESS",
+                            help="reopen only the closure that names this address (all of that attacker's)")
 
     closures_cmd = commands.add_parser("closures", help="list the paths closed at the edge right now")
     closures_cmd.add_argument("--history", action="store_true",
@@ -273,20 +283,22 @@ def _watch(args: argparse.Namespace) -> None:
     notifier = notifier_from_env()
     store = _directive_store()
     actuator = Actuator(store) if store is not None else None
-    closures = Closures(store) if store is not None else None
+    closes_everyone = _agent_closes_everyone()
+    closures = Closures(store, agent_closes_everyone=closes_everyone) if store is not None else None
 
     def apply(mode: OperatingMode) -> None:
         _apply_mode(mode, approvals=approvals, responder=responder, analyst=analyst, verifier=verifier,
                     llm=llm, verifier_llm=verifier_llm, closures=closures)
 
     switch = ModeSwitch(starting_mode(_remembered_mode(store), llm is not None),
-                        model_available=llm is not None, apply=apply,
+                        model_available=llm is not None, apply=apply, agent_closes_everyone=closes_everyone,
                         remember=(lambda mode: remember_mode(store, mode)) if store is not None else None)
     threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
     if actuator is not None:
         threading.Thread(target=_enforce, args=(engine, actuator), daemon=True).start()
     if closures is not None:
         threading.Thread(target=_announce, args=(Announcer(closures, notifier.tell),), daemon=True).start()
+        threading.Thread(target=_follow_attackers, args=(engine, closures), daemon=True).start()
     coordinator = None
     stop_agents = threading.Event()
     if args.adaptive_agents:
@@ -345,22 +357,51 @@ def _utc(moment: float) -> str:
 
 def _describe(closure) -> str:
     scope = "and everything beneath it" if closure.subtree else "this exact path"
+    if closure.addresses:
+        return (f"{closure.path}  ({scope}) — 503 for one attacker ({', '.join(closure.addresses)}) "
+                f"until {_utc(closure.until)}; everyone else is unaffected")
     return f"{closure.path}  ({scope}) — 503 for everyone until {_utc(closure.until)}"
 
 
-def _enforcement_note(closures: Closures) -> str:
-    if closures.enforced():
+def _enforcement_note(closures: Closures, for_attacker: bool = False) -> str:
+    if closures.enforced(for_attacker):
         return "an edge is enforcing it now."
+    if for_attacker and closures.enforced():
+        return ("WARNING: the edge is not acting on client addresses — nothing is closed to this attacker "
+                "until the edge is told who may report one (edge --trusted-proxies, or MIRAGE_TRUSTED_PROXIES).")
     return ("WARNING: no MIRAGE edge is reading directives — nothing is closed until one runs "
             "(python -m mirage edge …).")
 
 
+def _agent_closes_everyone(env=os.environ) -> bool:
+    """MIRAGE_AGENT_CLOSES=everyone lets an acting agent close a path for every
+    client; by default it may close one only to the attacker."""
+    return env.get("MIRAGE_AGENT_CLOSES", "").strip().lower() == "everyone"
+
+
+def _follow_attackers(engine: Engine, closures: Closures, interval: float = 2.0) -> None:
+    """Keep each attacker's closure on all of him: an address newly attributed to
+    him is added to it, for the time it has left (mirage.attribution)."""
+    failing = False
+    while True:
+        try:
+            follow(closures, engine.incidents())
+            failing = False
+        except Exception as error:   # one bad pass must not end it; the closure stands as it is
+            if not failing:
+                print(f"closures: following an attacker failed ({type(error).__name__}); retrying",
+                      file=sys.stderr)
+            failing = True
+        time.sleep(interval)
+
+
 def _close(args: argparse.Namespace) -> None:
     store, closures = _closures_or_exit()
+    addresses = " ".join(args.attacker or [])
     if args.propose:
         try:
             asked = closures.request(args.path, subtree=args.subtree, minutes=args.minutes,
-                                     reason=args.reason, by="command line")
+                                     reason=args.reason, by="command line", addresses=addresses)
         except ValueError as error:
             raise SystemExit(f"not proposed: {error}") from None
         finally:
@@ -371,15 +412,17 @@ def _close(args: argparse.Namespace) -> None:
                Outcome.REFUSED: "refused — too many proposals or closures are open"}[asked.outcome])
         return
     try:
-        closure = closures.close(args.path, subtree=args.subtree, minutes=args.minutes, reason=args.reason)
-        note = _enforcement_note(closures)
+        closure = closures.close(args.path, subtree=args.subtree, minutes=args.minutes, reason=args.reason,
+                                 addresses=addresses)
+        note = _enforcement_note(closures, bool(closure.addresses))
     except (ValueError, ClosureRefused) as error:
         raise SystemExit(f"not closed: {error}") from None
     finally:
         store.close()
     print(f"closed  {_describe(closure)}")
     print(note)
-    print(f"reopen with: python -m mirage reopen {closure.path}")
+    print(f"reopen with: python -m mirage reopen {closure.path}"
+          + (f" --attacker {closure.addresses[0]}" if closure.addresses else ""))
 
 
 def _reopen(args: argparse.Namespace) -> None:
@@ -388,7 +431,7 @@ def _reopen(args: argparse.Namespace) -> None:
     store, closures = _closures_or_exit()
     try:
         reason = "reopened by the operator (command line)"
-        lifted = closures.reopen_all(reason) if args.all else closures.reopen(args.path, reason)
+        lifted = closures.reopen_all(reason) if args.all else closures.reopen(args.path, reason, args.attacker)
     finally:
         store.close()
     if args.all:
@@ -405,13 +448,14 @@ def _closures(args: argparse.Namespace) -> None:
             print("no path is closed.")
         for closure in active:
             print(f"closed  {_describe(closure)}" + (f"  — {closure.reason}" if closure.reason else ""))
-        if active:
-            print(_enforcement_note(closures))
+        for for_attacker in sorted({bool(closure.addresses) for closure in active}):
+            print(("to an attacker: " if for_attacker else "for everyone: ") + _enforcement_note(closures, for_attacker))
         for proposal in closures.proposals():
             what = ("reopened by the operator — an agent will not close it again on its own"
                     if proposal.state.value == "reopened" else
                     f"proposed by {proposal.by} — waiting for the operator: {proposal.reason}")
-            print(f"open    {proposal.path}  — {what}")
+            whom = f" (to one attacker: {', '.join(proposal.addresses)})" if proposal.addresses else ""
+            print(f"open    {proposal.path}{whom}  — {what}")
         if args.history:
             print("\nrecent (newest first):")
             for event in store.history():
@@ -923,6 +967,9 @@ def _request_logger(path: str):
             # Set by the edge itself, never from the request: on a directive it held
             # this one ("slow"), refused it ("refused"), or the path was closed ("blocked").
             **({"enforced": request["enforced"]} if request.get("enforced") else {}),
+            # What the app answered: body size, time taken, names of tell-tale patterns
+            # (mirage.answers) — never the body itself.
+            **(request["answer"].fields() if isinstance(request.get("answer"), Answer) else {}),
         }) + "\n")
 
     return log

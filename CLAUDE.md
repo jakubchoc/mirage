@@ -58,6 +58,24 @@ path, by its id. A path the operator reopened or dismissed is not closed again b
 an agent for a day. Every closure, proposal and reopening is announced
 (`closures.Announcer`, reading the store, so no writer can skip it). No agent
 calls `request()` yet — `mirage close --propose` is the stand-in.
+A closure has two reaches: for everyone, or only for one attacker
+(`close --attacker <address>`, `block_client_path`/`block_client_subtree`
+directives, one per address, grouped by a tag) — every address of his is refused
+and everyone else keeps using the path. `attribution.py` decides which addresses
+are his (a single-address flagged session; another flagged session within the
+actor-recognition bar, compared on requests the edge did not shape; any flagged
+address going after the same closed path) and `watch` widens the closure to them
+every two seconds, announced each time; never an address that also shows normal
+traffic, never from a multi-address session or a decoy touch. It needs
+`MIRAGE_TRUSTED_PROXIES` and `--group-by ip`, like slowing. In the autonomous
+mode an agent may close only to the attacker by itself; for everyone it still
+proposes unless `MIRAGE_AGENT_CLOSES=everyone`.
+`answers.py` is what MIRAGE keeps of the app's responses: the edge logs each
+one's size, time and the names of tell-tale patterns in its body (`bytes`, `ms`,
+`signs` — `sql_error`, `stack_trace`, …) and **never the body**; `watch` reads
+them back validated (`Request.answer`) and the Vulnerabilities page shows them.
+A sign is a hint an attacker can forge through an app that echoes input; nothing
+acts on one yet.
 `mode.py` is the one switch (`MIRAGE_MODE`, and three buttons in the console,
 remembered in `directives.db`): `deterministic` (rules only, no model asked, the
 rule slows by itself), `advisor` (model advises; slow/decoy/close wait for the
@@ -148,6 +166,7 @@ python -m mirage close /api/orders --minutes 30 --reason "SQL injection in ?id"
 python -m mirage closures --history
 python -m mirage reopen /api/orders
 python -m mirage close /api/orders --propose     # file a proposal for the console; closes nothing
+python -m mirage close /api/orders --attacker 203.0.113.9   # only for that attacker (all his addresses); others unaffected
 python -m mirage reopen --all
 
 # build a tamper-evident forensic package (hash-chained facts + HMAC signature) per actor

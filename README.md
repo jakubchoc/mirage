@@ -4,7 +4,7 @@
 [![License: AGPL-3.0](https://img.shields.io/github/license/jakubchoc/mirage?color=2f6f4f)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-2f6f4f?logo=python&logoColor=white)](#run-it)
 [![Dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-2f6f4f)](#run-it)
-[![Tests](https://img.shields.io/badge/tests-576%20passing-2f6f4f)](tests)
+[![Tests](https://img.shields.io/badge/tests-684%20passing-2f6f4f)](tests)
 
 [Try it](#try-it-in-30-seconds) · [Screenshots](#screenshots) · [Run it](#run-it) · [Deploy](DEPLOY.md) · [Concept](CONCEPT.md) · [Contributing](CONTRIBUTING.md) · [License](#license)
 
@@ -322,7 +322,7 @@ remembered across restarts.
 | --- | --- | --- | --- |
 | **Deterministic** | takes part in no decision | the rule acts by itself on a confirmed attacker | only you |
 | **Advisor** | advises — writes the assessment and the second opinion | held until you press **Approve** | a request becomes a proposal; you press **Close it** |
-| **Autonomous** | decides, within the safety floor | acts by itself | an agent may close without asking; you are alerted and can reopen at once |
+| **Autonomous** | decides, within the safety floor | acts by itself | an agent may close a path **to the attacker** without asking; closing it for everyone still waits for you (unless `MIRAGE_AGENT_CLOSES=everyone`). You are alerted and can reopen at once |
 
 ```bash
 export MIRAGE_MODE=advisor   # deterministic | advisor | autonomous — only the starting mode
@@ -390,17 +390,35 @@ attacker spread across many addresses is flagged but not held.
 
 ### Closing a path — taking a hole away until it is fixed
 When a hole is being used, the fastest safe move is usually not a patch but to
-take the path away. A closed path is answered `503` by the edge for **everyone**,
-without the app being contacted, until it expires or you reopen it:
+take the path away. A closed path is answered `503` by the edge, without the app
+being contacted, until it expires or you reopen it. It has two reaches:
+
+- **Only for the attacker** — every address MIRAGE links to him is refused;
+  everyone else keeps using the path. For a business that cannot afford to take
+  the path down, this is the one to reach for first.
+- **For everyone** — nobody reaches the path. The sure one, and the one that
+  costs you the path while it lasts.
 
 ```bash
-python -m mirage close /api/orders --minutes 30 --reason "SQL injection in ?id"
+python -m mirage close /api/orders --attacker 203.0.113.9 --reason "SQL injection in ?id"   # only him
+python -m mirage close /api/orders --minutes 30 --reason "SQL injection in ?id"             # everyone
 python -m mirage close /admin --subtree          # /admin and everything beneath it
 python -m mirage close /api/orders --propose     # close nothing: file a proposal for the console
 python -m mirage closures --history              # what is closed or proposed now, and what was
 python -m mirage reopen /api/orders              # or "Reopen now" in the console
+python -m mirage reopen /api/orders --attacker 203.0.113.9   # only that attacker's closure
 python -m mirage reopen --all                    # everything, at once
 ```
+
+**"The attacker" is all of his addresses, not the one you named.** Name one
+address (or several) and `watch` keeps the closure on the rest of him: another
+flagged session that behaves as the same actor, and any flagged address that goes
+after the same closed path — whichever address he moves to. Each address added
+is announced, shown on the closure, and lifted with it by one **Reopen now**. An
+address that also carries normal traffic (an office NAT) is never added. This
+needs what slowing needs: `MIRAGE_TRUSTED_PROXIES` on the edge (so it knows who
+the client is) and `watch --group-by ip`; without them the console says the
+closure is **not enforced** rather than pretending.
 
 Three things hold whoever closed it and in whichever mode:
 
@@ -412,12 +430,18 @@ Three things hold whoever closed it and in whichever mode:
   the command line; the edge stops refusing within about half a second. Left
   alone, a closure ends by itself — also when the console is down.
 - **Your word stands.** A path you reopened is not closed again by an agent for a
-  day; the console keeps it listed with **Close again**, so the switch works both
-  ways for you.
+  day, in that reach or a wider one; the console keeps it listed with **Close
+  again**, so the switch works both ways for you. (Reopening an attacker's
+  closure stops an agent closing the path to him or to everyone. Reopening a
+  closure for everyone leaves an agent free to refuse the path to an attacker
+  alone — that costs your visitors nothing.)
 
-Who closes: you, always. An agent only in **Autonomous** mode; in the other two
-its request is a *proposal* in the console — **Close it** or **Dismiss** — and
-nothing is closed until you press the button. The console's **Vulnerabilities**
+Who closes: you, always, in either reach. An agent only in **Autonomous** mode,
+and then only to the attacker — closing a path for everyone stays your decision
+unless you set `MIRAGE_AGENT_CLOSES=everyone`. In every other case its request is
+a *proposal* in the console and nothing is closed until you press the button: a
+proposal for one attacker offers **Close for the attacker** and **Close for
+everyone**, next to **Dismiss**. The console's **Vulnerabilities**
 page collects every closed, proposed and earlier path with how it was found
 (which flagged actor sent what, and what the app answered), what the closure
 turned away, and a rule-based suggestion for the fix.
@@ -432,17 +456,50 @@ What makes the lever safe to pull:
   behind it. So a request is refused when *any* plausible reading of it is the
   closed path (`mirage/paths.py`).
 - **Always temporary, always few.** At most an hour at a time (closing again
-  extends it), at most 16 paths at once, never the root.
-- **No client identity needed.** A closure is the same for every client, so it
-  works before `MIRAGE_TRUSTED_PROXIES` is set; slowing a client does not.
+  extends it), never the root; at most 16 paths closed for everyone, and at most
+  32 addresses in one attacker's closure (64 in all).
+- **No client identity needed to close for everyone.** That closure is the same
+  for every client, so it works before `MIRAGE_TRUSTED_PROXIES` is set. Closing
+  a path to one attacker, like slowing him, does need it.
+- **The attacker cannot aim it at someone else.** An address reaches a closure
+  only through a session MIRAGE itself flagged, from an address reported by a
+  proxy you declared; a header he sends, or a decoy link he gets a bystander to
+  open, adds nobody. He also cannot tell the two reaches apart: the answer is the
+  same `503`.
 
 Honest limits: a closure is exact, so a *different* path that reaches the same
 handler (a rewrite rule, `/api/orders.json`, `/v2/api/orders`) stays open until
-it is closed too; only requests that pass through the edge are covered; the
+it is closed too; only requests that pass through the edge are covered; closing a
+path to the attacker knows him by his addresses, so a brand-new address gets its
+first few requests through before it is flagged and added — against an attacker
+with many addresses, or a hole that must not be touched even once more, close it
+for everyone; the
 suggested fix is chosen by rule from the class of attack, not from your code; and
 the agent that recognizes a hole and asks for the closure by itself is not built
 yet — today a request comes from you or from `close --propose`, through the same
 door and the same bounds an agent will use.
+
+### What the app answered — kept as a size, a time and a name
+To tell that an attack got somewhere, MIRAGE looks at what your app sent back.
+The edge writes three things about each response into the request log: `bytes`
+(body size), `ms` (time taken) and `signs` — names of tell-tale patterns in the
+body, such as `sql_error`, `stack_trace`, `file_content` or `secret_material`
+(the full list is in `mirage/answers.py`).
+
+```json
+{"ts": 1797964115.7, "src": "203.0.113.9", "method": "GET", "path": "/api/orders?id=1%27",
+ "status": 500, "ua": "sqlmap/1.7", "bytes": 512, "ms": 3.4, "signs": ["sql_error", "stack_trace"]}
+```
+
+**The body itself is never written anywhere** — not a line of it. A response can
+hold exactly what the attacker came for, and a defender that copied it into its
+own log would be the next target. The Vulnerabilities page shows, per attacker,
+how large and slow the app's answers were and which signs they showed.
+
+Honest limits: a sign is a hint, not proof — an app that echoes input can be made
+to print one, and nothing acts on signs yet; only the first 64 kB of a text
+response is searched; and only the edge's own log carries answers (a plain nginx
+access log does not).
 
 ### A report you can hand to a human
 `mirage report <log> report.md` writes a portable incident report per flagged
@@ -513,7 +570,9 @@ mirage/                 the detection spine (pillar 1, runnable)
   response.py           turn a verdict into a graded directive (warn/slow/decoy) + the autonomy gear
   approval.py           supervised mode — hold a consequential action for operator approval
   directives.py         the watch -> edge seam: bounded, expiring instructions in one shared SQLite file
-  closures.py           close a path at the edge for everyone, for a limited time; proposals, reopen, and the operator's word standing
+  closures.py           close a path at the edge — for everyone, or only for one attacker — for a limited time; proposals, reopen, and the operator's word standing
+  attribution.py        which addresses belong to one attacker, so a path closed to him follows him and reaches nobody else
+  answers.py            what the edge keeps of the app's responses: size, time, names of tell-tale patterns — never a body
   mode.py               the one switch: deterministic | advisor | autonomous, and what each sets
   paths.py              read a request path every way a router might, so a closed path has no second spelling
   actuator.py           turn a cleared SLOW into a hold on the attacker's address, and say what was enforced

@@ -52,11 +52,11 @@ act *through* nginx (write one include file, ask for a reload) is not built.
 | role | carries decisions out | makes them |
 | in the request path | yes | no — a slow model or a crashed console never delays a request |
 | faces | nginx (bind it to loopback or a private interface) | the operator only: `127.0.0.1`, never a public interface |
-| reads | requests; the seam | the edge's request log; the seam |
-| writes | the request log; a heartbeat ("an edge is enforcing") | instructions into the seam |
+| reads | requests and the app's responses; the seam | the edge's request log; the seam |
+| writes | the request log — one line per request, with what the app answered as a size, a time and names of patterns, never a body; a heartbeat ("an edge is enforcing") | instructions into the seam |
 
 The seam is one SQLite file, `~/.mirage/directives.db`, created owner-only and
-refused if it is a symlink or belongs to someone else. It carries exactly three
+refused if it is a symlink or belongs to someone else. It carries exactly five
 kinds of instruction, each with an expiry and each re-validated by the edge as
 untrusted input (an unknown kind, a non-canonical path, the root, or anything
 past a cap is ignored):
@@ -66,12 +66,48 @@ past a cap is ignored):
 | `slow_client` | holds each request from one address for 8 s before the app sees it | that address | ten minutes after its last hostile request |
 | `block_path` | answers one path `503` without contacting the app | everyone, that path only | at most 60 minutes, or on reopen |
 | `block_subtree` | the same for a path and everything beneath it | everyone, that subtree only | at most 60 minutes, or on reopen |
+| `block_client_path` | answers one path `503` to one client address | that address, that path only | with the attacker's closure it belongs to: at most 60 minutes, or on reopen |
+| `block_client_subtree` | the same for a path and everything beneath it | that address, that subtree only | as above |
+
+A closure "for one attacker" is a group of the last two, one row per address of
+his. The two that name a client address, like `slow_client`, are acted on only by
+an edge that has been told who may report a client's address.
 
 That table is the complete list of what MIRAGE can do to traffic, besides weaving
 its own marks (decoys, watermarks) into responses. It cannot change your app,
 your nginx, your firewall or anything on a client's machine. The edge re-reads
 the seam every half second, so an instruction — and its withdrawal — takes effect
 in about that long.
+
+## What MIRAGE keeps of a response
+
+To tell that an attack got somewhere, MIRAGE has to look at what the app sent
+back, not only at what was asked. The edge sees every response on its way out
+and writes three things about it into the request log (`mirage/answers.py`):
+
+| field | what it is |
+| --- | --- |
+| `bytes` | the size of the body the app sent |
+| `ms` | how long the app took to answer |
+| `signs` | names of tell-tale patterns found in the first 64 kB of a text body: `sql_error`, `stack_trace`, `debug_page`, `file_content`, `secret_material`, `command_output`, `directory_listing`, `path_disclosure` |
+
+**It never writes the body, or any piece of it.** A response can carry exactly
+the data an attacker is after; a defender that copied it into its own log would
+be the next thing worth breaking into. A sign is a name from a fixed list, so the
+log cannot be made to carry content — not even by an app that echoes an
+attacker's input back — and `watch` drops any name it does not know when it reads
+the log.
+
+A sign is a hint, not a finding. An app that reflects input can be made to print
+a stack-trace line on demand, so an attacker can forge one; honest pages mention
+SQL too. Nothing acts on a sign today: the Vulnerabilities page shows them next
+to the requests that drew them. They are what the agent that recognises "this
+attacker found a hole" will read, and it will have to treat them as
+attacker-influenced input.
+
+A request the edge answered by itself — a decoy, a closed path, a held request it
+refused — has no answer from the app and none is logged. A log that does not come
+from the edge (a plain nginx access log) carries none either.
 
 ## Who decides — three modes
 
@@ -85,7 +121,7 @@ announced as an alert, remembered across restarts).
 | in one line | rules only | AI advises, you decide | AI decides and acts |
 | analyst, verifier, per-attacker agents | rule-based only; no model is asked | a model writes the assessment and the second opinion | the same, and its call drives the response |
 | slowing / decoying an attacker | the rule acts by itself on a confirmed attacker | held until you press **Approve** | acts by itself |
-| closing a path | only you | a request becomes a **proposal**; you press **Close it** | an agent may close without asking |
+| closing a path | only you | a request becomes a **proposal**; you press the button | an agent may close it **to the attacker** without asking; for everyone it still proposes (unless `MIRAGE_AGENT_CLOSES=everyone`) |
 | needs a model | no | no (falls back to rules for the advice) | yes — the button is disabled without one |
 
 Deterministic is a smaller MIRAGE on purpose: detection, the rule-based graded
@@ -107,9 +143,16 @@ way to pick the starting mode.)
 
 ## Closing a path: three promises
 
-Closing a path takes it away from everyone, honest visitors included. That is why
-it is bounded (60 minutes, 16 paths, never the root) and why these three things
-hold regardless of mode and regardless of who closed it.
+A closed path is answered `503` by the edge without the app being contacted. It
+can be closed in two reaches:
+
+- **only for the attacker** — every address MIRAGE links to him is refused, and
+  everyone else keeps using the path;
+- **for everyone** — honest visitors included.
+
+Either way it is bounded (60 minutes, never the root; 16 paths for everyone, 32
+addresses in one attacker's closure and 64 in all), and these three things hold
+regardless of mode, of reach, and of who closed it.
 
 **1. Nothing is closed without you knowing.** Every closure is announced the
 moment it exists — to the terminal, and to your webhook when
@@ -128,15 +171,18 @@ itself — also when the console is down.
 closed or proposed again by an agent for 24 hours, even in Autonomous mode and
 even while the attack continues. The console keeps the path listed with a **Close
 again** button, so the switch works in both directions for you — and only for
-you.
+you. It stands for the reach you undid and any wider one: reopening an attacker's
+closure stops an agent closing that path to him or to everyone; reopening a
+closure for everyone still lets an agent refuse the path to an attacker alone,
+which costs your visitors nothing.
 
 What may close a path, exactly:
 
 | who | how | when it closes |
 | --- | --- | --- |
-| the operator | `python -m mirage close <path>` | at once |
-| the operator | **Close it** / **Close again** on a proposal in the console | at once |
-| anything else | `Closures.request()` — the single door | Autonomous: at once. Otherwise: files a proposal, closes nothing |
+| the operator | `python -m mirage close <path>` (`--attacker <address>` for one attacker) | at once |
+| the operator | the button on a proposal in the console: **Close it**, or for a proposal about one attacker **Close for the attacker** / **Close for everyone** | at once |
+| anything else | `Closures.request()` — the single door | Autonomous, to the attacker: at once. Autonomous, for everyone: only with `MIRAGE_AGENT_CLOSES=everyone`. Otherwise: files a proposal, closes nothing |
 
 The console can reopen any closed path, but it can close **only a path that is
 already proposed**, named by the proposal's id — never a path typed into a form.
@@ -147,6 +193,51 @@ So a forged or tricked request to the console cannot choose what gets closed.
 > door is not. Today a request arrives from `python -m mirage close <path>
 > --propose` (which always proposes) or from you. So in Autonomous mode nothing
 > closes a path by itself yet — the mode already governs slowing and decoying.
+> The same holds for the reach: nothing yet decides by itself that a closure
+> should be for one attacker; `close --attacker` and `close --propose --attacker`
+> are how it is asked for today.
+
+## Closing a path only for the attacker
+
+Taking a path away from everyone is often more than a business will accept. The
+gentler reach refuses the path to the attacker and leaves it working for everyone
+else — and "the attacker" means **all of his addresses**, not the one that was
+named when the closure was made.
+
+How an address comes to belong to him (`mirage/attribution.py`):
+
+- **his own session** — the address a flagged session came from;
+- **the same behaviour** — another flagged session whose fingerprint is within
+  the bar MIRAGE uses to recognise a returning actor (fixed scales; it errs
+  toward "someone new"). The fingerprints compared are of what each did *before*
+  MIRAGE touched it, because a request the edge held or refused carries our
+  timing and our status, not his;
+- **the same hole** — any flagged address that asks for the very path the
+  closure is on, under any spelling. This is the link that follows an attacker
+  who changes address and carries on: it needs no judgement that two sessions are
+  alike, only that a flagged session is going after the closed path.
+
+`watch` re-checks this every two seconds and adds what it finds to the closure,
+for the time the closure has left. Every address added is announced and shown on
+the closure; **Reopen now** lifts the closure from all of them at once, and after
+that an agent may not close the path to him again for a day.
+
+What keeps it from reaching the wrong people:
+
+- only a session that came from a **single address** lends that address — which
+  is why this needs `watch --group-by ip`; a session segmented by behaviour alone
+  can mix an attacker with a visitor and links nobody;
+- an address that **also carries normal traffic** (an office NAT, a shared proxy)
+  is never added, the same rule that stops MIRAGE slowing it;
+- an address that merely **touched a decoy** is not linked to anyone;
+- the edge acts on a client address only once `MIRAGE_TRUSTED_PROXIES` says who
+  may report one. Until then such a closure is listed as **not enforced**.
+
+What it cannot do: name an address before it has done anything. A fresh address
+gets its first few requests through, until its session is flagged and linked — so
+an attacker with many addresses gets a few requests per address. When that is too
+many, close the path for everyone; a proposal about one attacker carries that
+button too.
 
 ## The Vulnerabilities page
 
@@ -184,6 +275,17 @@ closed by hand before any attack shows a reason and no finder.
 - **The console is not a public surface.** It binds `127.0.0.1`; every write
   needs the right `Host`, the page's own per-process token, and (when a browser
   sends one) an `Origin` that is the console itself.
+- **A closure for one attacker cannot be pointed at someone else.** Addresses
+  reach it only from sessions MIRAGE flagged, as reported by a proxy the operator
+  declared. A forged header is dropped, a decoy link opened by a lured bystander
+  links nobody, and an address with normal traffic is never added. What reading
+  the rule does tell an attacker is that a new address buys him a few requests —
+  which is said plainly above, and is why the other reach exists. He cannot tell
+  from the answer which reach he met: both are the same `503`.
+- **The log holds nothing worth stealing from a response.** What the app
+  answered is kept as a size, a time and names from a fixed list; knowing the
+  patterns lets an attacker forge a name (by making the app echo text), which is
+  why a name is treated as a hint — it does not let him read or plant content.
 - **MIRAGE cannot be turned into the weapon cheaply.** Closing a path is a
   denial of that path, so the obvious abuse is to provoke closures. The bounds are
   the answer: an agent closes by itself only in the one mode you opted into, never
@@ -194,6 +296,10 @@ closed by hand before any attack shows a reason and no finder.
 
 - A closure is exact. A *different* path that reaches the same code (a rewrite
   rule, `/api/orders.json`, `/v2/api/orders`) stays open until it is closed too.
+- A closure for one attacker knows him by his addresses. A brand-new address
+  gets a few requests through before it is flagged and added; IPv6 privacy
+  addresses and large proxy pools make that cheap for him. Sharing an address
+  with normal users (carrier NAT) protects him from this reach altogether.
 - The first seconds of an attack run at full speed: detection, then a hand-over
   of a couple of seconds.
 - Responses are read whole before they are sent on; WebSockets and other

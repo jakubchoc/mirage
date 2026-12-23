@@ -8,9 +8,12 @@ and under docker-compose the same volume, that already holds the secret key).
 
 A directive is a bounded, expiring instruction:
 
-  slow_client     hold this client's requests (an address);
-  block_path      answer this exact path with 503, for everyone;
-  block_subtree   the same for a path and everything beneath it.
+  slow_client           hold this client's requests (an address);
+  block_path            answer this exact path with 503, for everyone;
+  block_subtree         the same for a path and everything beneath it;
+  block_client_path     answer this exact path with 503 for ONE client address —
+                        everyone else keeps using it;
+  block_client_subtree  the same for a path and everything beneath it.
 
 Every directive carries an expiry and lives on only by being issued again, so a
 decision cannot outlive the evidence behind it and a `watch` that crashes stops
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import secrets
 import sqlite3
 import stat
@@ -49,8 +53,10 @@ MAX_TTL_SECONDS = 3600.0
 MAX_DELAY_SECONDS = 60.0
 MAX_ACTIVE = 1024
 MAX_CLOSED_PATHS = 16
+MAX_CLIENT_CLOSURES = 64
 _MAX_REASON = 200
 _MAX_HISTORY = 1000
+_TAG = re.compile(r"[0-9a-f]{16}")
 
 # How often the edge re-reads the store: the longest a close or a reopen waits
 # before it is felt. One tiny read, off the request path.
@@ -64,6 +70,7 @@ ENFORCER_FRESH_SECONDS = 30.0
 # word to take for a client's address can close a path but must not slow a client.
 CAN_SLOW = "slow"
 CAN_BLOCK = "block"
+CAN_BLOCK_CLIENT = "block_client"   # close a path to one client: needs the client's address, like slowing
 
 # The mark the edge puts on a logged request it acted on (never taken from the
 # request itself). HOLD_MARKS are the ones that distort a client's apparent pace.
@@ -78,21 +85,28 @@ class Kind(Enum):
     SLOW_CLIENT = "slow_client"
     BLOCK_PATH = "block_path"
     BLOCK_SUBTREE = "block_subtree"
+    BLOCK_CLIENT_PATH = "block_client_path"
+    BLOCK_CLIENT_SUBTREE = "block_client_subtree"
 
 
-BLOCK_KINDS = frozenset({Kind.BLOCK_PATH, Kind.BLOCK_SUBTREE})
+BLOCK_KINDS = frozenset({Kind.BLOCK_PATH, Kind.BLOCK_SUBTREE})                        # for everyone
+CLIENT_BLOCK_KINDS = frozenset({Kind.BLOCK_CLIENT_PATH, Kind.BLOCK_CLIENT_SUBTREE})   # for one client
+CLOSURE_KINDS = BLOCK_KINDS | CLIENT_BLOCK_KINDS
 _BLOCK_VALUES = tuple(kind.value for kind in BLOCK_KINDS)
+_CLIENT_BLOCK_VALUES = tuple(kind.value for kind in CLIENT_BLOCK_KINDS)
 
 
 @dataclass(frozen=True)
 class Directive:
     id: str
     kind: Kind
-    target: str         # SLOW_CLIENT: the client address; BLOCK_*: the canonical path
+    target: str         # SLOW_CLIENT: the client address; BLOCK_*: the canonical path;
+                        # BLOCK_CLIENT_*: "<address> <canonical path>" (see client_target)
     value: float        # SLOW_CLIENT: seconds each request is held; BLOCK_*: 0
     issued_at: float    # wall clock — the two processes share no monotonic clock
     expires_at: float
     reason: str = ""
+    tag: str = ""       # groups the per-address rows of one attacker's closure; the edge ignores it
 
 
 @dataclass(frozen=True)
@@ -115,6 +129,21 @@ def normalize_client(address: str) -> str | None:
     return str(parsed)
 
 
+def client_target(client: str, path: str) -> str:
+    """The target of a closure that applies to one client only: his address and
+    the path, each in its one spelling, a space between (an address has none)."""
+    address = normalize_client(client)
+    if address is None:
+        raise ValueError("a closure for one client names a client address")
+    return f"{address} {closable(path)}"
+
+
+def split_client_target(target: str) -> tuple[str, str]:
+    """(address, path) of a validated one-client closure target."""
+    address, _, path = str(target).partition(" ")
+    return address, path
+
+
 def mark_of(record: dict) -> str:
     """The edge's mark on a logged request, or "" — anything unknown is no mark."""
     mark = record.get("enforced")
@@ -135,6 +164,10 @@ def _checked(kind: Kind, target: str, value: float) -> tuple[str, float]:
         if value != 0:
             raise ValueError("a closure carries no value")
         return closable(target), 0.0
+    if kind in CLIENT_BLOCK_KINDS:
+        if value != 0:
+            raise ValueError("a closure carries no value")
+        return client_target(*split_client_target(target)), 0.0
     raise ValueError("unknown directive kind")
 
 
@@ -158,8 +191,11 @@ class DirectiveStore:
                 " issued_at REAL NOT NULL,"
                 " expires_at REAL NOT NULL,"
                 " reason TEXT NOT NULL,"
+                " tag TEXT NOT NULL DEFAULT '',"
                 " UNIQUE (kind, target))"
             )
+            if "tag" not in {row[1] for row in self._db.execute("PRAGMA table_info(directives)")}:
+                self._db.execute("ALTER TABLE directives ADD COLUMN tag TEXT NOT NULL DEFAULT ''")
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS enforcers ("
                 " name TEXT PRIMARY KEY,"
@@ -176,7 +212,7 @@ class DirectiveStore:
             )
 
     def issue(self, kind: Kind, target: str, value: float, ttl_seconds: float,
-              reason: str = "") -> Directive | None:
+              reason: str = "", tag: str = "") -> Directive | None:
         """Issue a directive, or keep an existing one for the same target alive.
 
         There is at most one directive per (kind, target): issuing again moves its
@@ -188,29 +224,33 @@ class DirectiveStore:
         if type(ttl_seconds) not in (int, float) or not 0 < ttl_seconds <= MAX_TTL_SECONDS:
             raise ValueError(f"lifetime must be within (0, {MAX_TTL_SECONDS:.0f}] seconds")
         reason = str(reason)[:_MAX_REASON]
+        if tag != "" and (type(tag) is not str or not _TAG.fullmatch(tag)):
+            raise ValueError("a directive tag is a 16-digit hex id")
         with self._lock, self._db:
             now = self._clock()
             self._retire_expired(now)
             existing = self._db.execute(
-                "SELECT id, issued_at FROM directives WHERE kind = ? AND target = ?",
+                "SELECT id, issued_at, tag FROM directives WHERE kind = ? AND target = ?",
                 (kind.value, target)).fetchone()
             if existing is None:
                 if self._count() >= MAX_ACTIVE:
                     return None
                 if kind in BLOCK_KINDS and self._count(_BLOCK_VALUES) >= MAX_CLOSED_PATHS:
                     return None
+                if kind in CLIENT_BLOCK_KINDS and self._count(_CLIENT_BLOCK_VALUES) >= MAX_CLIENT_CLOSURES:
+                    return None
                 directive = Directive(secrets.token_hex(8), kind, target, value,
-                                      now, now + ttl_seconds, reason)
+                                      now, now + ttl_seconds, reason, tag)
                 self._record(now, "issued", kind.value, target, reason)
             else:
                 directive = Directive(existing[0], kind, target, value,
-                                      existing[1], now + ttl_seconds, reason)
+                                      existing[1], now + ttl_seconds, reason, tag or str(existing[2]))
             self._db.execute(
                 "INSERT OR REPLACE INTO directives"
-                " (id, kind, target, value, issued_at, expires_at, reason)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " (id, kind, target, value, issued_at, expires_at, reason, tag)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (directive.id, kind.value, directive.target, directive.value,
-                 directive.issued_at, directive.expires_at, directive.reason))
+                 directive.issued_at, directive.expires_at, directive.reason, directive.tag))
             return directive
 
     def revoke(self, kind: Kind, target: str, reason: str = "") -> bool:
@@ -236,10 +276,10 @@ class DirectiveStore:
         with self._lock:
             now = self._clock()
             rows = self._db.execute(
-                "SELECT id, kind, target, value, issued_at, expires_at, reason"
+                "SELECT id, kind, target, value, issued_at, expires_at, reason, tag"
                 " FROM directives WHERE expires_at > ? ORDER BY issued_at, id LIMIT ?",
                 (now, MAX_ACTIVE)).fetchall()
-        directives, closures = [], 0
+        directives, closures, client_closures = [], 0, 0
         for row in rows:
             directive = _read(row, now)
             if directive is None:
@@ -247,6 +287,10 @@ class DirectiveStore:
             if directive.kind in BLOCK_KINDS:
                 closures += 1
                 if closures > MAX_CLOSED_PATHS:
+                    continue
+            if directive.kind in CLIENT_BLOCK_KINDS:
+                client_closures += 1
+                if client_closures > MAX_CLIENT_CLOSURES:
                     continue
             directives.append(directive)
         return tuple(directives)
@@ -322,6 +366,8 @@ def _target(kind: Kind, target: str) -> str:
         if client is None:
             raise ValueError("not a client address")
         return client
+    if kind in CLIENT_BLOCK_KINDS:
+        return client_target(*split_client_target(target))
     return closable(target)
 
 
@@ -344,18 +390,19 @@ def _keep_private(path: Path) -> None:
 
 
 def _read(row: tuple, now: float) -> Directive | None:
-    identifier, kind, target, value, issued_at, expires_at, reason = row
+    identifier, kind, target, value, issued_at, expires_at, reason, tag = row
     try:
         kind = Kind(kind)
         checked, value = _checked(kind, target, value)
         issued_at, expires_at = float(issued_at), float(expires_at)
     except (ValueError, TypeError):
         return None
-    if kind in BLOCK_KINDS and checked != target:
+    if kind in CLOSURE_KINDS and checked != target:
         return None   # a closure is stored in its canonical spelling or not at all
     if not now < expires_at <= now + MAX_TTL_SECONDS:
         return None
-    return Directive(str(identifier), kind, checked, value, issued_at, expires_at, str(reason))
+    tag = tag if type(tag) is str and _TAG.fullmatch(tag) else ""
+    return Directive(str(identifier), kind, checked, value, issued_at, expires_at, str(reason), tag)
 
 
 class DirectiveFeed:
@@ -365,9 +412,10 @@ class DirectiveFeed:
     file becomes unreadable the edge stops enforcing on its own instead of
     holding on to a decision nobody is renewing.
 
-    `slows` says whether this edge may act against a client address at all. One
-    that may not still closes paths — a closure is the same for every client, so
-    it does not depend on knowing who the client is."""
+    `slows` says whether this edge may act against a client address at all — to
+    slow one, or to close a path to one. An edge that may not still closes paths
+    for everyone: that is the same for every client, so it does not depend on
+    knowing who the client is."""
 
     def __init__(self, store: DirectiveStore, clock: Callable[[], float] = time.time,
                  slows: bool = True):
@@ -377,6 +425,8 @@ class DirectiveFeed:
         self._slow: dict[str, tuple[float, float]] = {}
         self._exact: dict[str, float] = {}
         self._subtrees: dict[str, float] = {}
+        self._client_exact: dict[str, dict[str, float]] = {}      # address -> {path: expires_at}
+        self._client_subtrees: dict[str, dict[str, float]] = {}
         self._last_beat = float("-inf")
 
     @property
@@ -387,7 +437,7 @@ class DirectiveFeed:
         try:
             now = self._clock()
             if now - self._last_beat >= _BEAT_SECONDS:
-                self._store.beat(*((CAN_BLOCK, CAN_SLOW) if self._slows else (CAN_BLOCK,)))
+                self._store.beat(*((CAN_BLOCK, CAN_SLOW, CAN_BLOCK_CLIENT) if self._slows else (CAN_BLOCK,)))
                 self._last_beat = now
             directives = self._store.active()
         except sqlite3.Error:
@@ -400,6 +450,15 @@ class DirectiveFeed:
                        for directive in directives if directive.kind is Kind.BLOCK_PATH}
         self._subtrees = {directive.target: directive.expires_at
                           for directive in directives if directive.kind is Kind.BLOCK_SUBTREE}
+        client_exact: dict[str, dict[str, float]] = {}
+        client_subtrees: dict[str, dict[str, float]] = {}
+        if self._slows:
+            for directive in directives:
+                if directive.kind in CLIENT_BLOCK_KINDS:
+                    address, path = split_client_target(directive.target)
+                    table = client_subtrees if directive.kind is Kind.BLOCK_CLIENT_SUBTREE else client_exact
+                    table.setdefault(address, {})[path] = directive.expires_at
+        self._client_exact, self._client_subtrees = client_exact, client_subtrees
 
     def slow_seconds(self, client: str) -> float:
         """How long to hold this client's request — 0.0 for almost everyone."""
@@ -423,6 +482,24 @@ class DirectiveFeed:
             readings,
             [path for path, expires_at in self._exact.items() if expires_at > now],
             [path for path, expires_at in self._subtrees.items() if expires_at > now])
+
+
+    def closing_for_clients(self) -> bool:
+        """Is any path closed to one client only?"""
+        return bool(self._client_exact or self._client_subtrees)
+
+    def closed_for(self, client: str, readings: Iterable[str]) -> str | None:
+        """The path closed to this one client that covers one of these readings.
+        Always None on an edge that may not act on client addresses."""
+        address = normalize_client(client) or ""
+        exact, subtrees = self._client_exact.get(address), self._client_subtrees.get(address)
+        if not exact and not subtrees:
+            return None
+        now = self._clock()
+        return covering(
+            readings,
+            [path for path, expires_at in (exact or {}).items() if expires_at > now],
+            [path for path, expires_at in (subtrees or {}).items() if expires_at > now])
 
 
 def _follow(feed: DirectiveFeed, stop: threading.Event, interval: float) -> None:

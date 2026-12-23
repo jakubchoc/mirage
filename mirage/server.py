@@ -37,9 +37,10 @@ from .appmodel import AppModel
 from .brain import Analyst
 from .campaign import context_by_actor
 from . import detector, knowledge
-from .closures import Closure, ClosureRefused, Closures
+from .answers import describe
+from .closures import EVERYONE, Closure, ClosureRefused, Closures
 from .dashboard import ClosedPath, Finding, Posture, Probe, render, render_vulnerabilities
-from .directives import MARK_BLOCKED
+from .directives import CLIENT_BLOCK_KINDS, MARK_BLOCKED, Kind, normalize_client, split_client_target
 from .mode import ModeSwitch, ModeUnavailable, parse as parse_mode
 from .notify import Notifier
 from .engine import Engine
@@ -208,13 +209,16 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
             """The operator's word on a path. Reopening takes any closed path;
             closing takes only a proposal that exists, by its id — never a path
             typed into a form."""
+            reach = form.get("scope", [None])[0]
             if path == _REOPEN_ROUTE:
-                closures.reopen(form.get("path", [""])[0], reason="reopened from the console")
+                # The row names its own closure: "everyone", or one attacker's (all his addresses).
+                scope = None if reach is None else EVERYONE if reach == "everyone" else reach
+                closures.reopen(form.get("path", [""])[0], "reopened from the console", scope)
             elif path == _REOPEN_ALL_ROUTE:
                 closures.reopen_all(reason="reopened from the console (all)")
             elif path == _ACCEPT_ROUTE:
                 try:
-                    closures.accept(form.get("id", [""])[0])
+                    closures.accept(form.get("id", [""])[0], everyone=reach == "everyone")
                 except (ClosureRefused, ValueError):
                     pass   # decided already, lapsed, or no room: the page shows where it stands
             else:
@@ -319,7 +323,8 @@ def _closed_paths(closures: Closures | None, incidents) -> list[ClosedPath] | No
     if closures is None:
         return None
     try:
-        active, enforced = closures.active(), closures.enforced()
+        active = closures.active()
+        enforced = {reach: closures.enforced(reach) for reach in {bool(c.addresses) for c in active}}
     except sqlite3.Error:
         return None
     if not active:
@@ -330,11 +335,19 @@ def _closed_paths(closures: Closures | None, incidents) -> list[ClosedPath] | No
     views = []
     for closure in active:
         hits = [request for request, readings in blocked
-                if request.timestamp >= closure.since and any(closure.covers(r) for r in readings)]
+                if request.timestamp >= closure.since and any(closure.covers(r) for r in readings)
+                and _is_his(request, closure)]
         views.append(ClosedPath(closure.path, closure.subtree, closure.reason, closure.since,
-                                closure.until, enforced, len(hits),
-                                len({request.src for request in hits if request.src})))
+                                closure.until, enforced[bool(closure.addresses)], len(hits),
+                                len({request.src for request in hits if request.src}),
+                                attacker=closure.addresses, group=closure.group))
     return views
+
+
+def _is_his(request, closure: Closure) -> bool:
+    """A closure for everyone turned this request away — or one attacker's did,
+    and the request came from one of his addresses."""
+    return not closure.addresses or normalize_client(request.src) in closure.addresses
 
 
 def _proposals(closures: Closures | None) -> list | None:
@@ -357,8 +370,8 @@ def _findings(closures: Closures | None, incidents) -> list[Finding]:
     if closures is None:
         return []
     try:
-        active, proposals = closures.active(), closures.proposals()
-        enforced, history = closures.enforced(), closures.history()
+        active, proposals, history = closures.active(), closures.proposals(), closures.history()
+        enforced = {reach: closures.enforced(reach) for reach in {bool(c.addresses) for c in active}}
     except sqlite3.Error:
         return []
     seen_requests = [(incident, request, interpretations(_path_of(request)))
@@ -380,11 +393,15 @@ def _findings(closures: Closures | None, incidents) -> list[Finding]:
             modes.add(verdict.mode)
             classes |= detector.payload_classes(requests)
             samples = tuple(dict.fromkeys(request.path[:160] for request in requests))[:_MAX_SAMPLES]
+            answers = [request.answer for request in requests if request.answer is not None]
             probes.append(Probe(
                 actor, incident.detection.source, verdict.mode, len(requests),
                 min(request.timestamp for request in requests),
                 max(request.timestamp for request in requests), samples,
-                tuple(sorted({request.status for request in requests if not request.enforced}))))
+                tuple(sorted({request.status for request in requests if not request.enforced})),
+                answered=len(answers), largest=max((answer.size for answer in answers), default=0),
+                slowest_ms=max((answer.ms for answer in answers), default=0.0),
+                signs=describe(sign for answer in answers for sign in answer.signs)))
         references = {reference.label: reference.url
                       for mode in modes for reference in knowledge.references_for(mode, classes)}
         return {"probes": tuple(probes), "fix": knowledge.remediation_for(modes, classes),
@@ -394,28 +411,40 @@ def _findings(closures: Closures | None, incidents) -> list[Finding]:
     for closure in active:
         matches = on(closure.path, closure.subtree)
         hits = [request for _, request in matches
-                if request.enforced == MARK_BLOCKED and request.timestamp >= closure.since]
+                if request.enforced == MARK_BLOCKED and request.timestamp >= closure.since
+                and _is_his(request, closure)]
         findings.append(Finding(
             closure.path, closure.subtree, "closed", closure.reason, since=closure.since,
-            until=closure.until, enforced=enforced, turned_away=len(hits),
-            addresses=len({request.src for request in hits if request.src}), **evidence(matches)))
-        listed.add((closure.path, closure.subtree))
+            until=closure.until, enforced=enforced[bool(closure.addresses)], turned_away=len(hits),
+            addresses=len({request.src for request in hits if request.src}),
+            attacker=closure.addresses, group=closure.group, **evidence(matches)))
+        listed.add((closure.path, closure.subtree, bool(closure.addresses)))
     for proposal in proposals:
-        if (proposal.path, proposal.subtree) in listed:
-            continue
+        if any(closure.path == proposal.path and closure.subtree == proposal.subtree
+               and (set(closure.addresses) & set(proposal.addresses)
+                    if closure.addresses and proposal.addresses
+                    else not closure.addresses and not proposal.addresses)
+               for closure in active):
+            continue      # the same thing, in the same reach, is closed: that entry speaks for it
         findings.append(Finding(
             proposal.path, proposal.subtree, proposal.state.value, proposal.reason, proposal.by,
             since=proposal.since, until=proposal.until, proposal_id=proposal.id,
-            minutes=proposal.minutes, **evidence(on(proposal.path, proposal.subtree))))
-        listed.add((proposal.path, proposal.subtree))
+            minutes=proposal.minutes, attacker=proposal.addresses,
+            **evidence(on(proposal.path, proposal.subtree))))
+        listed.add((proposal.path, proposal.subtree, bool(proposal.addresses)))
     earlier = 0
+    client_kinds = {kind.value for kind in CLIENT_BLOCK_KINDS}
     for event in history:
-        key = (event.target, event.kind == "block_subtree")
+        if event.kind in client_kinds:
+            address, path = split_client_target(event.target)
+            key, his = (path, event.kind == Kind.BLOCK_CLIENT_SUBTREE.value, True), (address,)
+        else:
+            key, his = (event.target, event.kind == Kind.BLOCK_SUBTREE.value, False), ()
         if key in listed or event.action == "issued" or earlier >= _MAX_EARLIER:
             continue
         listed.add(key)
         earlier += 1
-        findings.append(Finding(key[0], key[1], "earlier", event.reason, since=event.at,
+        findings.append(Finding(key[0], key[1], "earlier", event.reason, since=event.at, attacker=his,
                                 last_event="reopened" if event.action == "revoked" else "expired"))
     return findings
 

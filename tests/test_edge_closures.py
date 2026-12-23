@@ -13,11 +13,12 @@ from mirage.closures import MAX_MINUTES, Closures, ClosureRefused
 from mirage.directives import (
     MARK_BLOCKED, MAX_CLOSED_PATHS, DirectiveFeed, DirectiveStore, Kind,
 )
-from mirage.edge import Edge, Proxied
+from mirage.edge import Edge, Proxied, trusted_proxies
 from mirage.watermark import LinkageStore, Watermarker
 
 SECRET = b"\x03" * 32
 ATTACKER, VISITOR = "203.0.113.9", "198.51.100.7"
+SECOND, PROXY = "203.0.113.40", "10.0.0.2"       # the attacker's other address; our own nginx
 
 
 class Clock:
@@ -221,6 +222,141 @@ class TrustTests(ClosureCase):
         self.edge.sleep = slept.append
         self.assertEqual(self.status("/"), 200)
         self.assertEqual(slept, [])
+
+
+class AttackerOnlyTests(ClosureCase):
+    """A path closed to one attacker: every address of his gets the 503, and
+    nobody else notices anything."""
+
+    def setUp(self):
+        super().setUp()
+        self.edge = self.identifying()
+
+    def identifying(self, trusted: str = "none") -> Edge:
+        return self.make_edge(trusted_proxies=trusted_proxies(trusted),
+                              directive_feed=DirectiveFeed(self.store, clock=self.clock))
+
+    def close_to(self, path: str, *addresses: str, **options) -> None:
+        self.closures.close(path, addresses=addresses, **options)
+        self.edge.directive_feed.refresh()
+
+    def test_only_the_attacker_is_refused(self):
+        self.close_to("/api/orders", ATTACKER)
+        self.assertEqual(self.status("/api/orders", ATTACKER), 503)
+        self.assertEqual(self.status("/api/orders", VISITOR), 200)
+        self.assertEqual(self.forwarded, ["/api/orders"])            # the visitor's; his never reached the app
+
+    def test_on_every_address_of_his_and_under_every_spelling(self):
+        self.close_to("/api/orders", ATTACKER, SECOND)
+        for ip in (ATTACKER, SECOND):
+            for path in ("/api/orders", "/API/orders/", "/%61pi/orders", "/api//orders",
+                         "/x/../api/orders", "/api/orders;v=2"):
+                for method in ("GET", "POST", "DELETE"):
+                    self.assertEqual(self.status(path, ip, method), 503, (ip, path, method))
+        self.assertEqual(self.forwarded, [])
+
+    def test_the_rest_of_the_app_stays_open_to_him(self):
+        self.close_to("/api/orders", ATTACKER)
+        for path in ("/", "/api/products", "/api/orders/123", "/static/app.js"):
+            self.assertEqual(self.status(path, ATTACKER), 200, path)
+
+    def test_a_whole_subtree_can_be_closed_to_him(self):
+        self.close_to("/admin", ATTACKER, subtree=True)
+        self.assertEqual(self.status("/admin/users/7", ATTACKER), 503)
+        self.assertEqual(self.status("/admin/users/7", VISITOR), 200)
+        self.assertEqual(self.status("/administrator", ATTACKER), 200)
+
+    def test_the_refusal_is_marked_in_the_log_like_any_closure(self):
+        self.close_to("/api/orders", ATTACKER)
+        self.status("/api/orders", ATTACKER)
+        self.status("/api/orders", VISITOR)
+        self.assertEqual([entry.get("enforced") for entry in self.logged], [MARK_BLOCKED, None])
+
+    def test_it_ends_by_itself_and_when_reopened(self):
+        self.close_to("/api/orders", ATTACKER, minutes=1)
+        self.clock.now += 61
+        self.assertEqual(self.status("/api/orders", ATTACKER), 200)   # expiry is checked on every lookup
+        self.close_to("/api/orders", ATTACKER)
+        self.assertEqual(self.status("/api/orders", ATTACKER), 503)
+        self.closures.reopen("/api/orders")
+        self.edge.directive_feed.refresh()
+        self.assertEqual(self.status("/api/orders", ATTACKER), 200)
+
+    def test_it_follows_him_to_an_address_linked_to_him_later(self):
+        self.close_to("/api/orders", ATTACKER)
+        self.assertEqual(self.status("/api/orders", SECOND), 200)
+        closure, = self.closures.active()
+        self.closures.widen(closure, [SECOND])
+        self.edge.directive_feed.refresh()
+        self.assertEqual(self.status("/api/orders", SECOND), 503)
+        self.assertEqual(self.status("/api/orders", VISITOR), 200)
+
+    def test_closed_for_everyone_and_closed_to_him_do_not_undo_each_other(self):
+        self.close_to("/api/orders", ATTACKER)
+        self.close("/api/orders")
+        self.assertEqual(self.status("/api/orders", VISITOR), 503)
+        self.closures.reopen("/api/orders", scope="")                 # only the closure for everyone
+        self.edge.directive_feed.refresh()
+        self.assertEqual(self.status("/api/orders", VISITOR), 200)
+        self.assertEqual(self.status("/api/orders", ATTACKER), 503)
+
+    def test_a_header_cannot_point_the_closure_at_someone_else_or_away_from_him(self):
+        """Clients connect directly here, so nobody may speak for another client."""
+        self.close_to("/api/orders", ATTACKER)
+        framed = dict(_request("/api/orders", VISITOR), cf_ip=ATTACKER)
+        self.assertEqual(self.edge.handle(framed, "GET", {}, b"").status, 200)
+        disguised = dict(_request("/api/orders", ATTACKER), cf_ip=VISITOR)
+        self.assertEqual(self.edge.handle(disguised, "GET", {}, b"").status, 503)
+
+    def test_behind_our_own_proxy_the_address_it_reports_is_the_client(self):
+        self.edge = self.identifying(trusted=PROXY)
+        self.close_to("/api/orders", ATTACKER)
+        his = dict(_request("/api/orders", PROXY), cf_ip=ATTACKER)
+        theirs = dict(_request("/api/orders", PROXY), cf_ip=VISITOR)
+        self.assertEqual(self.edge.handle(his, "GET", {}, b"").status, 503)
+        self.assertEqual(self.edge.handle(theirs, "GET", {}, b"").status, 200)
+
+
+class ClosedWhileHeldTests(ClosureCase):
+    """A request the edge is holding (a slowed attacker) when the closure arrives."""
+
+    def setUp(self):
+        super().setUp()
+        self.edge = self.make_edge(trusted_proxies=trusted_proxies("none"),
+                                   directive_feed=DirectiveFeed(self.store, clock=self.clock))
+        self.store.issue(Kind.SLOW_CLIENT, ATTACKER, 8.0, 600.0)
+        self.edge.directive_feed.refresh()
+
+    def held_then(self, close) -> int:
+        def sleep(seconds: float) -> None:      # the closure lands while the request waits
+            close()
+            self.edge.directive_feed.refresh()
+        self.edge.sleep = sleep
+        return self.status("/api/orders", ATTACKER)
+
+    def test_it_does_not_reach_the_app_when_the_path_was_closed_to_him_meanwhile(self):
+        self.assertEqual(self.held_then(lambda: self.closures.close("/api/orders", addresses=ATTACKER)), 503)
+        self.assertEqual(self.forwarded, [])
+        self.assertEqual(self.logged[-1].get("enforced"), MARK_BLOCKED)
+
+    def test_nor_when_it_was_closed_for_everyone_meanwhile(self):
+        self.assertEqual(self.held_then(lambda: self.closures.close("/api/orders")), 503)
+        self.assertEqual(self.forwarded, [])
+
+    def test_a_closure_of_another_path_leaves_the_held_request_alone(self):
+        self.assertEqual(self.held_then(lambda: self.closures.close("/admin")), 200)
+        self.assertEqual(self.forwarded, ["/api/orders"])
+
+
+class AttackerOnlyNeedsIdentityTests(ClosureCase):
+    def test_an_edge_never_told_who_speaks_for_clients_acts_on_no_address(self):
+        """It cannot tell clients apart, so it must not pretend to: the closure is
+        reported as not enforced rather than applied to the wrong people."""
+        self.closures.close("/api/orders", addresses=ATTACKER)
+        self.edge.directive_feed.refresh()
+        self.assertEqual(self.status("/api/orders", ATTACKER), 200)
+        self.assertTrue(self.closures.enforced())
+        self.assertFalse(self.closures.enforced(for_attacker=True))
 
 
 class ConfiguredRouteTests(ClosureCase):

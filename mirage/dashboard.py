@@ -118,6 +118,8 @@ class ClosedPath:
     enforced: bool        # an edge is reading directives right now
     turned_away: int = 0  # requests refused on it since it was closed (in the window)
     addresses: int = 0    # ... from this many client addresses
+    attacker: tuple[str, ...] = ()   # empty: closed for everyone; else the one attacker's addresses
+    group: str = ""                  # ... and the id of his closure
 
 
 def render(incidents: list[Incident], refresh_seconds: int = 0,
@@ -171,6 +173,12 @@ class Probe:
     last: float
     samples: tuple[str, ...] = ()
     statuses: tuple[int, ...] = ()
+    # What the app's answers to those requests looked like (mirage.answers) — sizes,
+    # times and names of patterns only; MIRAGE never stores a response body.
+    answered: int = 0                # how many of the requests the app answered
+    largest: int = 0                 # bytes
+    slowest_ms: float = 0.0
+    signs: tuple[str, ...] = ()      # in the console's words: "database error text", ...
 
 
 @dataclass(frozen=True)
@@ -188,6 +196,8 @@ class Finding:
     addresses: int = 0
     proposal_id: str = ""
     minutes: float = 0.0
+    attacker: tuple[str, ...] = ()   # empty: for everyone; else the one attacker's addresses
+    group: str = ""
     last_event: str = ""        # earlier: "expired" | "revoked"
     probes: tuple[Probe, ...] = ()
     fix: tuple[str, ...] = ()
@@ -239,21 +249,23 @@ def _finding(finding: Finding, csrf_token: str) -> str:
     proposal = f'<input type="hidden" name="id" value="{html.escape(finding.proposal_id, quote=True)}">'
     if finding.status == "closed":
         if finding.enforced:
-            state = (f'<span class="badge closed">Closed</span><span class="vuln-until">until '
-                     f'{_clock(finding.until)} UTC · enforced by the edge</span>')
+            state = (f'<span class="badge closed">{"Closed to the attacker" if finding.attacker else "Closed"}'
+                     f'</span><span class="vuln-until">until {_clock(finding.until)} UTC · enforced by the edge</span>')
         else:
+            missing = ("no edge is acting on client addresses" if finding.attacker
+                       else "no edge is reading directives")
             state = (f'<span class="badge pending">Not in effect</span><span class="vuln-until">closed until '
-                     f'{_clock(finding.until)} UTC · NOT enforced: no edge is reading directives</span>')
+                     f'{_clock(finding.until)} UTC · NOT enforced: {missing}</span>')
         buttons = (f'<form method="post" action="/reopen">{token}{_BACK_VULN}'
                    f'<input type="hidden" name="path" value="{html.escape(finding.path, quote=True)}">'
+                   f'{_reach_field(finding.attacker, finding.group)}'
                    f'<button>{_icon("rotate-ccw")}Reopen now</button></form>')
     elif finding.status in ("proposed", "reopened"):
         tone = "pending" if finding.status == "proposed" else "neutral"
         state = f'<span class="badge {tone}">{_VULN_STATE[finding.status]}</span>'
         verb = "Close it" if finding.status == "proposed" else "Close again"
         buttons = (f'<form method="post">{token}{_BACK_VULN}{proposal}'
-                   f'<button class="ok" formaction="/closures/accept">{verb} '
-                   f'({finding.minutes:g} min)</button>'
+                   f'{_close_buttons(verb, finding.minutes, bool(finding.attacker))}'
                    f'<button formaction="/closures/dismiss">Dismiss</button></form>')
     else:
         state = (f'<span class="vuln-until">Open again — {html.escape(finding.last_event)} at '
@@ -263,16 +275,25 @@ def _finding(finding: Finding, csrf_token: str) -> str:
     if finding.by:
         why += f' <span class="vuln-by">— {html.escape(finding.by)}</span>'
     rows = [("Why", why), ("How it was found", _probes(finding.probes))]
+    if finding.attacker and finding.status != "earlier":
+        rows.append(("Closed to", f"one attacker — {_his(finding.attacker)}. Everyone else keeps using "
+                                  f"the path. An address MIRAGE later links to him is added; one it has "
+                                  f"not linked yet gets through."))
+    elif finding.status == "closed":
+        rows.append(("Closed to", "everyone — nobody reaches this path while it is closed."))
     if finding.status == "closed":
         effect = (f"turned away {finding.turned_away} request(s) from {finding.addresses} address(es) "
                   f"since {_clock(finding.since)} UTC" if finding.turned_away else
                   f"nothing has asked for it since {_clock(finding.since)} UTC")
         if not finding.enforced:
-            effect = "nothing — this path is still open until a MIRAGE edge is running"
+            effect = ("nothing — this path is still open to him until a MIRAGE edge that knows client "
+                      "addresses is running" if finding.attacker else
+                      "nothing — this path is still open until a MIRAGE edge is running")
         rows.append(("What the closure did", effect))
     elif finding.status == "proposed":
+        whom = "for this attacker only" if finding.attacker else "for everyone"
         rows.append(("What will happen", f"nothing until you decide. Close it and the edge answers this "
-                                         f"path with 503 for everyone for {finding.minutes:g} minutes; "
+                                         f"path with 503 {whom} for {finding.minutes:g} minutes; "
                                          f"you can reopen it at once."))
     elif finding.status == "reopened":
         rows.append(("What will happen", "nothing. An agent will not close this path again on its own "
@@ -298,11 +319,45 @@ def _probes(probes: tuple[Probe, ...]) -> str:
         source = f" from {html.escape(probe.source)}" if probe.source else ""
         statuses = ", ".join(str(status) for status in probe.statuses) or "—"
         samples = "".join(f"<code>{html.escape(sample)}</code>" for sample in probe.samples)
+        measured = (f" — up to {_size(probe.largest)}, slowest {_took(probe.slowest_ms)}"
+                    if probe.answered else "")
+        signs = ""
+        if probe.signs:
+            badges = "".join(f'<span class="badge pending">{html.escape(sign)}</span>' for sign in probe.signs)
+            signs = (f'<div class="vuln-signs" title="Names of patterns seen in the app\'s answers. '
+                     f'The answers themselves are not stored.">The app\'s answers showed {badges}</div>')
         items.append(
             f"<li><b>{html.escape(probe.actor)}</b>{source} — {html.escape(probe.mode)}, "
             f"{probe.requests} request(s) {_clock(probe.first)}–{_clock(probe.last)} UTC; "
-            f"the app answered {statuses}<div class=\"vuln-samples\">{samples}</div></li>")
+            f"the app answered {statuses}{measured}{signs}<div class=\"vuln-samples\">{samples}</div></li>")
     return f"<ul>{''.join(items)}</ul>"
+
+
+def _size(count: int) -> str:
+    if count < 1000:
+        return f"{count} B"
+    if count < 1_000_000:
+        return f"{count / 1000:.1f} kB"
+    return f"{count / 1_000_000:.1f} MB"
+
+
+def _took(ms: float) -> str:
+    return f"{ms:.0f} ms" if ms < 1000 else f"{ms / 1000:.1f} s"
+
+
+_ATTACKER_REACH = (" Closing it to the attacker refuses every address MIRAGE links to him, now and while "
+                   "the closure lasts; everyone else keeps using the path.")
+
+
+def _close_buttons(verb: str, minutes: float, for_attacker: bool) -> str:
+    """The button that closes a proposed path. One proposed for a single attacker
+    can be closed to him (the gentle reach) or, the operator's call, to everyone."""
+    if not for_attacker:
+        return f'<button class="ok" formaction="/closures/accept">{verb} ({minutes:g} min)</button>'
+    again = " again" if verb.endswith("again") else ""
+    return (f'<button class="ok" formaction="/closures/accept" name="scope" value="attacker">'
+            f'Close{again} for the attacker ({minutes:g} min)</button>'
+            f'<button formaction="/closures/accept" name="scope" value="everyone">Close for everyone</button>')
 
 
 def _proposals_panel(proposals: list, csrf_token: str = "") -> str:
@@ -313,24 +368,46 @@ def _proposals_panel(proposals: list, csrf_token: str = "") -> str:
     rows = []
     for proposal in proposals:
         scope = " and everything beneath it" if proposal.subtree else ""
+        whom = f' to one attacker ({_his(proposal.addresses)})' if proposal.addresses else ""
         if proposal.state is ProposalState.REOPENED:
-            text = (f'<code>{html.escape(proposal.path)}</code>{scope} — you reopened it at '
+            text = (f'<code>{html.escape(proposal.path)}</code>{scope} — you reopened it{whom} at '
                     f'{_clock(proposal.since)} UTC. An agent will not close it again on its own.')
             verb, badge = "Close again", '<span class="badge neutral">Reopened</span>'
         else:
             text = (f'<code>{html.escape(proposal.path)}</code>{scope} — <b>{html.escape(proposal.by)}</b> '
-                    f'proposes closing it: {html.escape(proposal.reason or "no reason given")}. '
-                    f'<span class="clos-effect">Nothing is closed until you press Close.</span>')
+                    f'proposes closing it{whom}: {html.escape(proposal.reason or "no reason given")}. '
+                    f'<span class="clos-effect">Nothing is closed until you press Close.'
+                    f'{_ATTACKER_REACH if proposal.addresses else ""}</span>')
             verb, badge = "Close it", '<span class="badge pending">Pending</span>'
         rows.append(
             f'<form method="post" class="clos">'
             f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
             f'<input type="hidden" name="id" value="{html.escape(proposal.id, quote=True)}">'
             f'{badge}<span class="clos-txt">{text}</span>'
-            f'<button class="ok" formaction="/closures/accept">{verb} ({proposal.minutes:g} min)</button>'
+            f'{_close_buttons(verb, proposal.minutes, bool(proposal.addresses))}'
             f'<button formaction="/closures/dismiss">Dismiss</button></form>')
     return (f'<div class="closures proposals"><div class="clos-head">{_icon("clock")}<span>Proposed closures '
             f'({len(proposals)})</span></div>{"".join(rows)}</div>')
+
+
+def _his(addresses: tuple[str, ...]) -> str:
+    """One attacker's addresses, for a sentence: the first few, then a count."""
+    shown = ", ".join(html.escape(address) for address in addresses[:3])
+    return shown + (f" and {len(addresses) - 3} more" if len(addresses) > 3 else "")
+
+
+def _reach_badge(attacker: tuple[str, ...]) -> str:
+    if attacker:
+        return (f'<span class="badge neutral" title="Every address MIRAGE links to this attacker; '
+                f'everyone else is unaffected">Attacker only · {len(attacker)} '
+                f'address{"es" if len(attacker) != 1 else ""}</span>')
+    return '<span class="badge neutral" title="Nobody reaches this path">Everyone</span>'
+
+
+def _reach_field(attacker: tuple[str, ...], group: str) -> str:
+    """Which closure a Reopen button means: the one for everyone, or one attacker's."""
+    scope = (group or attacker[0]) if attacker else "everyone"
+    return f'<input type="hidden" name="scope" value="{html.escape(scope, quote=True)}">'
 
 
 def _closures_panel(closed: list[ClosedPath], csrf_token: str = "") -> str:
@@ -356,18 +433,25 @@ def _closure_row(entry: ClosedPath, csrf_token: str) -> str:
         effect = (f'turned away {entry.turned_away} request(s) from {entry.addresses} address(es) '
                   f'since {_clock(entry.since)}' if entry.turned_away else
                   f'nothing has asked for it since {_clock(entry.since)}')
+    elif entry.attacker:
+        state = '<span class="clos-state off">Not enforced</span>'
+        effect = ("no MIRAGE edge is acting on client addresses (MIRAGE_TRUSTED_PROXIES), so this path "
+                  "is still open to him")
     else:
         state = '<span class="clos-state off">Not enforced</span>'
         effect = "no MIRAGE edge is reading directives, so this path is still open"
     reason = f' · {html.escape(entry.reason)}' if entry.reason else ""
+    whom = (f'only for one attacker ({_his(entry.attacker)}) — everyone else keeps using it —'
+            if entry.attacker else 'for everyone')
     return (
         f'<form method="post" action="/reopen" class="clos">'
         f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
         f'<input type="hidden" name="path" value="{html.escape(entry.path, quote=True)}">'
-        f'<span class="clos-txt"><code>{html.escape(entry.path)}</code>{scope} — answered 503 for '
-        f'everyone until {_clock(entry.until)} UTC{reason}'
+        f'{_reach_field(entry.attacker, entry.group)}'
+        f'<span class="clos-txt"><code>{html.escape(entry.path)}</code>{scope} — answered 503 {whom} '
+        f'until {_clock(entry.until)} UTC{reason}'
         f'<span class="clos-effect">{effect}</span></span>'
-        f'{state}<button>{_icon("rotate-ccw")}Reopen now</button></form>')
+        f'{_reach_badge(entry.attacker)}{state}<button>{_icon("rotate-ccw")}Reopen now</button></form>')
 
 
 _MODE_ICONS = {"deterministic": "list-checks", "advisor": "user-check", "autonomous": "zap"}
@@ -440,8 +524,8 @@ def _edge_bar(posture: Posture, items: list[str] | None = None) -> str:
                                    "MIRAGE_TRUSTED_PROXIES"))
     if posture.edge_closing is True:
         items.append(_posture_item("Closing paths", "on", "Connected",
-                                   "a path you close is answered 503 by the edge, for everyone, until it "
-                                   "expires or you reopen it",
+                                   "a path you close is answered 503 by the edge — for everyone, or only "
+                                   "for one attacker — until it expires or you reopen it",
                                    "python -m mirage close <path>"))
     elif posture.edge_closing is False:
         items.append(_posture_item("Closing paths", "off", "Not enforcing",
@@ -1070,6 +1154,8 @@ _PAGE = """<!doctype html>
                border-bottom:1px solid var(--border); }}
   .vuln-head > code {{ font-size:14px; font-weight:600; background:none; border:0; padding:0; }}
   .vuln-scope, .vuln-until {{ color:var(--muted-foreground); font-size:13px; }}
+  .vuln-signs {{ display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:6px 0 2px; font-size:13px;
+    color:var(--muted-foreground); }}
   .vuln-head form {{ margin:0 0 0 auto; display:flex; gap:8px; }}
   .vuln dl {{ display:grid; grid-template-columns:180px minmax(0, 1fr); gap:12px 16px; margin:0; padding:16px; }}
   .vuln dt {{ color:var(--muted-foreground); font-size:13px; }}

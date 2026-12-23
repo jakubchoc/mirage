@@ -63,16 +63,23 @@ _LABELS = {
         "AI advises, you decide. Slowing, decoying and closing a path each wait for your button."),
     OperatingMode.AUTONOMOUS: (
         "Autonomous",
-        "AI decides and acts — it slows and decoys an attacker on its own, and an agent may close a path without asking. You are alerted and can undo at once."),
+        "AI decides and acts — it slows and decoys an attacker on its own, and an agent may close a path "
+        "to the attacker without asking; closing it for everyone still waits for you. You are alerted "
+        "and can undo at once."),
 }
+_AUTONOMOUS_EVERYONE = ("AI decides and acts — it slows and decoys an attacker on its own, and an agent may "
+                        "close a path, to the attacker or for everyone, without asking. You are alerted "
+                        "and can undo at once.")
 _NEEDS_MODEL = "needs a model: set MIRAGE_LLM_BASE and MIRAGE_LLM_MODEL"
 
 
 class ModeSwitch:
     def __init__(self, initial: OperatingMode, *, model_available: bool,
                  apply: Callable[[OperatingMode], None],
-                 remember: Callable[[OperatingMode], None] | None = None):
+                 remember: Callable[[OperatingMode], None] | None = None,
+                 agent_closes_everyone: bool = False):
         self._model_available = bool(model_available)
+        self._agent_closes_everyone = bool(agent_closes_everyone)
         self._apply = apply
         self._remember = remember
         self._lock = threading.Lock()
@@ -85,9 +92,14 @@ class ModeSwitch:
             return self._current
 
     def choices(self) -> tuple[Choice, ...]:
-        return tuple(Choice(mode, *_LABELS[mode], available=self._allowed(mode),
+        return tuple(Choice(mode, _LABELS[mode][0], self._summary(mode), available=self._allowed(mode),
                             why_not="" if self._allowed(mode) else _NEEDS_MODEL)
                      for mode in OperatingMode)
+
+    def _summary(self, mode: OperatingMode) -> str:
+        if mode is OperatingMode.AUTONOMOUS and self._agent_closes_everyone:
+            return _AUTONOMOUS_EVERYONE
+        return _LABELS[mode][1]
 
     def set(self, mode: OperatingMode) -> bool:
         """Switch. Returns whether anything changed; ModeUnavailable if it cannot."""

@@ -24,6 +24,7 @@ import re
 import statistics
 from urllib.parse import unquote
 
+from .answers import answer_of
 from .directives import mark_of
 from .fingerprint import FEATURE_NAMES, SENSITIVE_PATH, Request, distance, extract_features, standardize
 
@@ -118,7 +119,7 @@ def merge_segments(segments: list[list[Request]], radius: float = MERGE_RADIUS) 
 def _ordered_requests(records: list[dict]) -> list[Request]:
     ordered = sorted((record for record in records if "ts" in record), key=lambda record: record["ts"])
     return [Request(record["path"], record.get("status", 200), record["ts"], record.get("src", ""),
-                    record.get("_mirage_event_id"), mark_of(record))
+                    record.get("_mirage_event_id"), mark_of(record), answer_of(record))
             for record in ordered]
 
 

@@ -12,8 +12,9 @@ from unittest.mock import patch
 
 from mirage import directives
 from mirage.directives import (
-    CAN_BLOCK, CAN_SLOW, MARK_BLOCKED, MARK_SLOW, MAX_CLOSED_PATHS, MAX_DELAY_SECONDS,
-    MAX_TTL_SECONDS, DirectiveFeed, DirectiveStore, Kind, following, mark_of, normalize_client,
+    CAN_BLOCK, CAN_BLOCK_CLIENT, CAN_SLOW, MARK_BLOCKED, MARK_SLOW, MAX_CLIENT_CLOSURES, MAX_CLOSED_PATHS,
+    MAX_DELAY_SECONDS, MAX_TTL_SECONDS, DirectiveFeed, DirectiveStore, Kind, client_target, following,
+    mark_of, normalize_client, split_client_target,
 )
 
 
@@ -141,7 +142,8 @@ class UntrustedRowTests(StoreCase):
     def plant(self, kind="slow_client", target="203.0.113.9", value=8.0, lifetime=600.0):
         raw = sqlite3.connect(str(self.path))
         with raw:
-            raw.execute("INSERT INTO directives VALUES (?, ?, ?, ?, ?, ?, ?)",
+            raw.execute("INSERT INTO directives (id, kind, target, value, issued_at, expires_at, reason)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?)",
                         (f"x{target}{kind}{value}{lifetime}", kind, target, value,
                          self.clock.now, self.clock.now + lifetime, "planted"))
         raw.close()
@@ -292,7 +294,8 @@ class ClosureDirectiveTests(StoreCase):
                     [("block_path", "/"), ("block_subtree", "/"), ("block_path", "/Not/Canonical/"),
                      ("block_path", "no-slash"), ("block_subtree", "/a/..")]
                     + [("block_path", f"/flood/{n}") for n in range(MAX_CLOSED_PATHS + 5)]):
-                raw.execute("INSERT INTO directives VALUES (?, ?, ?, 0, ?, ?, 'planted')",
+                raw.execute("INSERT INTO directives (id, kind, target, value, issued_at, expires_at, reason)"
+                            " VALUES (?, ?, ?, 0, ?, ?, 'planted')",
                             (f"x{index}", kind, target, self.clock.now + index, self.clock.now + 900))
         raw.close()
         active = self.store.active()
@@ -353,6 +356,119 @@ class MarkTests(unittest.TestCase):
         self.assertEqual(mark_of({"enforced": "blocked"}), MARK_BLOCKED)
         for junk in ({}, {"enforced": True}, {"enforced": "anything"}, {"enforced": ["slow"]}, {"enforced": None}):
             self.assertEqual(mark_of(junk), "")
+
+
+class ClientClosureDirectiveTests(StoreCase):
+    """A path closed to one client address — the row an attacker's closure is made of."""
+
+    def close(self, address: str, path: str, kind: Kind = Kind.BLOCK_CLIENT_PATH, tag: str = ""):
+        return self.store.issue(kind, client_target(address, path), 0, 900.0, "why", tag)
+
+    def test_it_names_one_address_and_one_path_each_in_its_one_spelling(self):
+        directive = self.close(" 203.0.113.9 ", "/API/Orders/")
+        self.assertEqual(directive.target, "203.0.113.9 /api/orders")
+        self.assertEqual(split_client_target(directive.target), ("203.0.113.9", "/api/orders"))
+        six = self.close("2001:DB8:0:0:0:0:0:1", "/admin", Kind.BLOCK_CLIENT_SUBTREE)
+        self.assertEqual(split_client_target(six.target), ("2001:db8::1", "/admin"))
+
+    def test_anything_else_is_refused(self):
+        for target in ("/api/orders", "203.0.113.9", "203.0.113.9 /", "nobody /api/orders",
+                       "203.0.113.9 api/orders", "203.0.113.9 /a/..", ""):
+            with self.assertRaises(ValueError, msg=target):
+                self.store.issue(Kind.BLOCK_CLIENT_PATH, target, 0, 900.0)
+        with self.assertRaises(ValueError):
+            self.store.issue(Kind.BLOCK_CLIENT_PATH, "203.0.113.9 /api/orders", 8.0, 900.0)
+        with self.assertRaises(ValueError):
+            client_target("not an address", "/api/orders")
+        self.assertEqual(self.store.active(), ())
+
+    def test_respelling_extends_the_one_row(self):
+        first = self.close("203.0.113.9", "/api/orders")
+        self.clock.now += 60
+        again = self.close("203.0.113.9", "/API/orders/")
+        self.assertEqual(again.id, first.id)
+        self.assertEqual(len(self.store.active()), 1)
+        self.assertTrue(self.store.revoke(Kind.BLOCK_CLIENT_PATH, "203.0.113.9 /api/orders"))
+        self.assertEqual(self.store.active(), ())
+
+    def test_they_have_room_of_their_own_and_it_is_bounded(self):
+        for index in range(MAX_CLOSED_PATHS):
+            self.assertIsNotNone(self.store.issue(Kind.BLOCK_PATH, f"/p/{index}", 0, 900.0))
+        for index in range(MAX_CLIENT_CLOSURES):
+            self.assertIsNotNone(self.close(f"10.0.0.{index + 1}", "/api/orders"))
+        self.assertIsNone(self.close("10.0.1.1", "/api/orders"))
+        self.assertIsNotNone(self.close("10.0.0.1", "/api/orders"))                  # extending is not a new one
+        self.assertIsNotNone(self.store.issue(Kind.SLOW_CLIENT, "10.0.1.1", 8.0, 600.0))   # holds are separate
+
+    def test_a_tag_groups_an_attackers_rows_and_survives_an_extension(self):
+        self.close("203.0.113.9", "/api/orders", tag="00000000000000ab")
+        again = self.close("203.0.113.9", "/api/orders")
+        self.assertEqual(again.tag, "00000000000000ab")
+        self.assertEqual(self.store.active()[0].tag, "00000000000000ab")
+        for bad in ("not-a-tag", "AB", 7):
+            with self.assertRaises(ValueError, msg=bad):
+                self.close("203.0.113.9", "/x", tag=bad)
+
+    def test_planted_rows_are_validated_on_read(self):
+        raw = sqlite3.connect(str(self.path))
+        with raw:
+            for index, (target, tag) in enumerate(
+                    [("203.0.113.9 /", ""), ("nobody /api/orders", ""), ("203.0.113.9 /Not/Canonical/", ""),
+                     ("/api/orders", ""), ("203.0.113.9 /ok", "<script>")]):
+                raw.execute("INSERT INTO directives (id, kind, target, value, issued_at, expires_at, reason, tag)"
+                            " VALUES (?, 'block_client_path', ?, 0, ?, ?, 'planted', ?)",
+                            (f"planted{index}", target, self.clock.now, self.clock.now + 600, tag))
+        raw.close()
+        active = self.store.active()
+        self.assertEqual([(directive.target, directive.tag) for directive in active], [("203.0.113.9 /ok", "")])
+
+    def test_a_store_from_before_tags_is_upgraded_in_place(self):
+        self.store.close()
+        raw = sqlite3.connect(str(self.path))
+        with raw:
+            raw.execute("DROP TABLE directives")
+            raw.execute("CREATE TABLE directives (id TEXT PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL,"
+                        " value REAL NOT NULL, issued_at REAL NOT NULL, expires_at REAL NOT NULL,"
+                        " reason TEXT NOT NULL, UNIQUE (kind, target))")
+            raw.execute("INSERT INTO directives VALUES ('old', 'block_path', '/old', 0, ?, ?, 'r')",
+                        (self.clock.now, self.clock.now + 600))
+        raw.close()
+        store = self.open()
+        self.assertEqual([(directive.target, directive.tag) for directive in store.active()], [("/old", "")])
+        self.assertIsNotNone(store.issue(Kind.BLOCK_CLIENT_PATH, "203.0.113.9 /api/orders", 0, 900.0, "r",
+                                         "00000000000000ab"))
+
+
+class ClientClosureFeedTests(StoreCase):
+    def test_the_feed_answers_for_that_client_only(self):
+        self.store.issue(Kind.BLOCK_CLIENT_PATH, "203.0.113.9 /api/orders", 0, 900.0)
+        self.store.issue(Kind.BLOCK_CLIENT_SUBTREE, "203.0.113.9 /admin", 0, 900.0)
+        feed = DirectiveFeed(self.store, clock=self.clock)
+        feed.refresh()
+        self.assertTrue(feed.closing_for_clients())
+        self.assertEqual(feed.closed_for("203.0.113.9", ["/api/orders"]), "/api/orders")
+        self.assertEqual(feed.closed_for("203.0.113.9", ["/admin/users"]), "/admin")
+        self.assertIsNone(feed.closed_for("203.0.113.9", ["/api/products"]))
+        self.assertIsNone(feed.closed_for("198.51.100.7", ["/api/orders"]))
+        self.assertIsNone(feed.closed_for("", ["/api/orders"]))
+        self.assertIsNone(feed.closed(["/api/orders"]))                # it is not closed for everyone
+        self.assertTrue(self.store.enforcer_seen(CAN_BLOCK_CLIENT))
+
+    def test_it_stops_at_expiry_without_a_refresh(self):
+        self.store.issue(Kind.BLOCK_CLIENT_PATH, "203.0.113.9 /api/orders", 0, 60.0)
+        feed = DirectiveFeed(self.store, clock=self.clock)
+        feed.refresh()
+        self.clock.now += 61
+        self.assertIsNone(feed.closed_for("203.0.113.9", ["/api/orders"]))
+
+    def test_an_edge_that_may_not_act_on_addresses_ignores_it_and_says_so(self):
+        self.store.issue(Kind.BLOCK_CLIENT_PATH, "203.0.113.9 /api/orders", 0, 900.0)
+        feed = DirectiveFeed(self.store, clock=self.clock, slows=False)
+        feed.refresh()
+        self.assertFalse(feed.closing_for_clients())
+        self.assertIsNone(feed.closed_for("203.0.113.9", ["/api/orders"]))
+        self.assertTrue(self.store.enforcer_seen(CAN_BLOCK))
+        self.assertFalse(self.store.enforcer_seen(CAN_BLOCK_CLIENT))
 
 
 if __name__ == "__main__":

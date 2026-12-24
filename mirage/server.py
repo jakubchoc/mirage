@@ -310,7 +310,7 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                           evidence=packages, decoy_previews=previews, verifications=verifications,
                           live=True, approvals=approvals.pending() if approvals else None,
                           enforcement=_enforcement(incidents, actuator),
-                          csrf_token=token, posture=_posture(approvals, actuator, closures, switch),
+                          csrf_token=token, posture=_posture(approvals, actuator, closures, switch, models),
                           closed=_closed_paths(closures, incidents),
                           proposals=_proposals(closures), looks=_looks(holes)).encode("utf-8")
             self._send(body, "text/html; charset=utf-8")
@@ -318,14 +318,14 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
         def _models(self) -> None:
             asking = switch is None or switch.current is not OperatingMode.DETERMINISTIC
             body = render_models(models.view(), csrf_token=token, asking=asking,
-                                 posture=_posture(approvals, actuator, closures, switch),
+                                 posture=_posture(approvals, actuator, closures, switch, models),
                                  refresh_seconds=REFRESH_SECONDS).encode("utf-8")
             self._send(body, "text/html; charset=utf-8")
 
         def _vulnerabilities(self) -> None:
             body = render_vulnerabilities(
                 _findings(closures, engine.incidents(), _looks(holes)), csrf_token=token,
-                posture=_posture(approvals, actuator, closures, switch),
+                posture=_posture(approvals, actuator, closures, switch, models),
                 refresh_seconds=REFRESH_SECONDS).encode("utf-8")
             self._send(body, "text/html; charset=utf-8")
 
@@ -500,7 +500,8 @@ def _findings(closures: Closures | None, incidents, looks: dict | None = None) -
 
 
 def _posture(approvals: ApprovalLedger | None, actuator: Actuator | None,
-             closures: Closures | None = None, switch: ModeSwitch | None = None) -> Posture | None:
+             closures: Closures | None = None, switch: ModeSwitch | None = None,
+             models: Assignments | None = None) -> Posture | None:
     if approvals is None:
         return None
     closing = None
@@ -513,7 +514,8 @@ def _posture(approvals: ApprovalLedger | None, actuator: Actuator | None,
                    edge_enforcing=actuator.edge_enforcing if actuator is not None else None,
                    edge_closing=closing,
                    mode=switch.current.value if switch is not None else None,
-                   choices=switch.choices() if switch is not None else ())
+                   choices=switch.choices() if switch is not None else (),
+                   models_limited=models.limited if models is not None else "")
 
 
 def _enforcement(incidents, actuator: Actuator | None) -> dict | None:

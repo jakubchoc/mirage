@@ -17,6 +17,8 @@ Two different acts, kept apart on purpose:
                        MIRAGE_VERIFIER_BASE / _MODEL / _KEY       the model "verifier"
                        MIRAGE_MODEL_<NAME>_BASE / _MODEL / _KEY   any further model
 
+                     (each also takes _API and _EFFORT — see mirage.llm.)
+
   ASSIGNING a model  is the operator's, on the console's Models page: which of
                      the defined models does which job, by NAME.
 
@@ -42,7 +44,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from .llm import Llm
+from .llm import ANTHROPIC, Llm, api_for, effort_from
+from .spend import OPERATOR, Meter, SpendView
 
 MAIN, VERIFIER = "main", "verifier"
 MAX_EXTRA = 8                    # further models read from MIRAGE_MODEL_<NAME>_*
@@ -121,6 +124,8 @@ class ModelRow:
     jobs: tuple[str, ...]            # labels of the jobs it does now
     check: Check | None
     testing: bool
+    speaks: str = ""                 # which API it is asked through, in words
+    effort: str = ""                 # the effort setting, when one is set
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,7 @@ class View:
     models: tuple[ModelRow, ...]
     roles: tuple[RoleRow, ...]
     problems: tuple[str, ...]
+    spend: SpendView | None = None   # what has been asked this hour, against the limit
 
 
 def defined_models(main: Llm | None, verifier: Llm | None,
@@ -175,7 +181,10 @@ def defined_models(main: Llm | None, verifier: Llm | None,
             tokens = str(env.get(prefix + "MAX_TOKENS") or "").strip()
             if tokens.isdigit() and 0 < int(tokens) <= 1_000_000:
                 options["max_tokens"] = int(tokens)
-            models[name] = Defined(name, Llm(base, model, env.get(prefix + "KEY") or None, **options), prefix + "*")
+            models[name] = Defined(name, Llm(base, model, env.get(prefix + "KEY") or None,
+                                             api=api_for(base, env.get(prefix + "API")),
+                                             effort=effort_from(env.get(prefix + "EFFORT")), **options),
+                                   prefix + "*")
     return models, tuple(problems)
 
 
@@ -200,13 +209,15 @@ class Assignments:
                  remember: Callable[[str, str], None] | None = None,
                  changed: Callable[[str], None] | None = None,
                  ask: Callable[[Llm], object] | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 meter: Meter | None = None):
         self._models = dict(models or {})
         self._problems = tuple(problems)
         self._remember = remember
         self.changed = changed          # called with the job's key after a change; set once the switch exists
         self._ask = ask or (lambda llm: llm.complete(_PING_SYSTEM, _PING_USER))
         self._clock = clock
+        self._meter = meter             # every model is handed out behind it (mirage.spend)
         self._lock = threading.Lock()
         self._chosen: dict[str, str] = {}
         self._lapsed: dict[str, str] = {}
@@ -238,10 +249,18 @@ class Assignments:
                 return name
         return sorted(self._models)[0]
 
-    def model_for(self, role: str) -> Llm | None:
+    def model_for(self, role: str):
+        """The model that does a job — handed out behind the meter when there is
+        one, so every question the job asks is counted and stays under the limit."""
         with self._lock:
             name = self._name_for(role)
-            return self._models[name].llm if name is not None else None
+            llm = self._models[name].llm if name is not None else None
+        return self._meter.bound(llm, role) if self._meter is not None else llm
+
+    @property
+    def limited(self) -> str:
+        """"" while models are asked; who is not being asked once a limit is reached."""
+        return self._meter.view().limited if self._meter is not None else ""
 
     def assign(self, role: str, name: str) -> bool:
         """Give a job to a defined model. Returns whether anything changed;
@@ -274,7 +293,9 @@ class Assignments:
             if last is not None and self._clock() - last.at < TEST_EVERY_SECONDS:
                 return False
             self._testing[name] = self._clock()
-        threading.Thread(target=self._run_test, args=(name, model.llm), name="model-test", daemon=True).start()
+        # The operator's own question: counted like any other, never refused.
+        asked = self._meter.bound(model.llm, OPERATOR, always=True) if self._meter is not None else model.llm
+        threading.Thread(target=self._run_test, args=(name, asked), name="model-test", daemon=True).start()
         return True
 
     def _run_test(self, name: str, llm: Llm) -> None:
@@ -310,9 +331,10 @@ class Assignments:
             models = tuple(ModelRow(name, self._models[name].llm.model, self._models[name].where,
                                     bool(self._models[name].llm.api_key), self._models[name].source,
                                     tuple(role.label for role in ROLES if names[role.key] == name),
-                                    self._checks.get(name), name in self._testing)
+                                    self._checks.get(name), name in self._testing,
+                                    _speaks(self._models[name].llm), self._models[name].llm.effort or "")
                            for name in self._ordered())
-            return View(models, tuple(roles), self._problems)
+        return View(models, tuple(roles), self._problems, self._meter.view() if self._meter is not None else None)
 
     def _ordered(self) -> list[str]:
         first = [name for name in (MAIN, VERIFIER) if name in self._models]
@@ -326,8 +348,15 @@ class Assignments:
         return "; ".join(f"{row.label} → {row.assigned} ({row.model_id})" for row in view.roles)
 
 
+_OTHER_JOBS = {OPERATOR: "Your Test button", "lure": "Agent lure text"}
+
+
 def label_of(role: str) -> str:
-    return _ROLE[role].label if role in _ROLE else role
+    return _ROLE[role].label if role in _ROLE else _OTHER_JOBS.get(role, role)
+
+
+def _speaks(llm: Llm) -> str:
+    return "the Claude Messages API" if llm.api == ANTHROPIC else "an OpenAI-compatible API"
 
 
 def remembered_assignments(store) -> dict[str, str]:

@@ -26,7 +26,8 @@ within each (the IP only GROUPS; the verdict still reads behavior). Wired into
 `docs/deception.md`) has begun: `appmodel.py` learns the defended app, and
 `decoy.py` mints an app-native, per-install-keyed decoy per flagged actor, and
 `mimicry.py` fills it with believable content — LLM-generated when a backend is
-configured (`llm.py`, any OpenAI-compatible endpoint via `MIRAGE_LLM_BASE` +
+configured (`llm.py`: any OpenAI-compatible endpoint, or the Claude Messages API
+for `api.anthropic.com` / `MIRAGE_LLM_API=anthropic`, via `MIRAGE_LLM_BASE` +
 `MIRAGE_LLM_MODEL`; a local LM Studio/Ollama needs no key and no network exit),
 deterministic otherwise. `tripwire.py` catches a touch on a decoy as a
 zero-false-positive, attribution-tiered signal. `response.py` turns a verdict
@@ -93,8 +94,13 @@ requests or visitors getting it too means not upheld — and, when a model may
 speak (advisor/autonomous), the verifier's model (`MIRAGE_VERIFIER_*`) argues
 the innocent case. The model can only take away (`upheld = rule and model`); no
 answer leaves the rule's check standing; its prompt is counts and fixed names,
-never a path or payload. `Skeptic.look` never blocks (a worker thread; pending
-for at most 20 s, during which the autonomous mode does not act). The same step
+never a path or payload. `Skeptic.look` never blocks (worker threads, verdicts
+and fixes on separate lines; pending for at most `MIRAGE_SECOND_LOOK_WAIT`
+seconds, default 20, during which the autonomous mode does not act; after that
+the rule decides, and a model's doubt that arrives after the closure is announced
+but does not reopen the path). The reviewer's prompt is a rubric of innocent
+explanations and what each predicts — see `experiments/second_look/RESULTS.md`
+for why (a real local model is slow, and doubted everything without it). The same step
 has the main model write the fix for the Vulnerabilities page (route/parameter
 names only when visitors use them too; labelled, escaped, decides nothing). The
 per-attacker model agent is not built yet.
@@ -111,7 +117,18 @@ console's `/models` page to five jobs (analyst, verifier, second_look, fix,
 decoy) by name — the console takes no address and no key and shows only an
 address's host; an assignment is announced, remembered in `directives.db` as a
 name, and applied at once via `_assign_models` (only the changed job is reset).
-In the deterministic mode `watch` asks no model for any job. The console's `/vulnerabilities` page lists closed, proposed and
+In the deterministic mode `watch` asks no model for any job. `spend.py` is the
+ceiling on what the models may cost: every model handed to a job is behind one
+`Meter` (`Assignments.model_for` returns it wrapped) that counts questions and
+tokens per job for the `/models` page and refuses past
+`MIRAGE_MODEL_CALLS_PER_HOUR` (200) / `MIRAGE_MODEL_TOKENS_PER_HOUR` (500000) —
+the job gets None, the rules decide, the limit is announced, and the last quarter
+of an hour's questions is kept for the second look. **What a prompt may contain
+is a rule**: numbers and words from MIRAGE's own fixed lists, never a path, an
+address, a user agent, a decoy's location or its token (the fix writer's route
+and parameter names, when visitors use them too, are the one exception) —
+`tests/test_model_prompts.py` enforces it; keep it so when adding a job. The edge
+asks no model and is not given the key. The console's `/vulnerabilities` page lists closed, proposed and
 earlier paths with how each was found and a rule-based fix
 (`knowledge.remediation_for`). Where MIRAGE sits (Cloudflare → nginx → edge →
 app), the modes and the reversibility promises are in `docs/architecture.md`.

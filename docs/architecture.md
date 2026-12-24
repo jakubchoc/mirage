@@ -128,10 +128,9 @@ announced as an alert, remembered across restarts).
 Deterministic is a smaller MIRAGE on purpose: detection, the rule-based graded
 response, decoys and your own levers — no model-written analysis, no model-run
 verification, no agents. In this mode `watch` asks no model for anything, the
-decoy text it previews included. The **edge** is a separate process with its own
-`MIRAGE_LLM_*`: filler text it asks a model to write for a decoy is not a
-decision and is not switched off by the mode (leave `MIRAGE_LLM_*` unset in the
-edge's environment to call no model there).
+decoy text it previews included. The **edge** asks no model in any mode: it has
+no use for `MIRAGE_LLM_*`, and the key should not be in the environment of the
+one process that faces the internet (`docker-compose.yml` does not pass it).
 
 Whatever the mode, the **safety floor does not move**: a model can talk the
 response down freely, but nothing escalates past a verdict the deterministic
@@ -152,7 +151,7 @@ at a hole, fix writer, decoy text — and each can go to a different model
 
 | act | where | what it can say |
 | --- | --- | --- |
-| **defining** a model | the environment of `watch`, read at start: `MIRAGE_LLM_*` ("main"), `MIRAGE_VERIFIER_*` ("verifier", listed when it differs from main), `MIRAGE_MODEL_<NAME>_BASE` / `_MODEL` / `_KEY` / `_MAX_TOKENS` (up to 8 more) | an address, a model id, a key |
+| **defining** a model | the environment of `watch`, read at start: `MIRAGE_LLM_*` ("main"), `MIRAGE_VERIFIER_*` ("verifier", listed when it differs from main), `MIRAGE_MODEL_<NAME>_BASE` / `_MODEL` / `_KEY` / `_MAX_TOKENS` / `_API` / `_EFFORT` (up to 8 more) | an address, a model id, a key, which API it speaks |
 | **assigning** a model | the console's Models page (`POST /models/assign`, guarded like every write) | a job from the fixed list and the **name** of a defined model — nothing else |
 
 Why the console may not define one: an address typed into a web form is a way to
@@ -175,8 +174,55 @@ console can act only on what already exists.
   ten seconds per model, and shows whether it answered.
 - A second opinion assigned to the same model as the analyst is flagged on the
   page; it is allowed, and weaker.
-- Not covered: the edge and `trap` (separate processes, `MIRAGE_LLM_*` only)
-  and the experimental `--adaptive-agents`, which stay on main.
+- Not covered: `trap` (a separate process, `MIRAGE_LLM_*` only) and the
+  experimental `--adaptive-agents`, which stay on main. The edge asks no model.
+
+### How a model is asked, what it is sent, what it may cost
+
+**Two dialects** (`mirage/llm.py`): an OpenAI-compatible chat endpoint, or the
+Claude Messages API — chosen by the address (`api.anthropic.com`) or by
+`MIRAGE_LLM_API`. Only the second carries `MIRAGE_LLM_EFFORT`; no sampling
+parameter is ever sent to it. In both, a request that carries a key is not
+followed through a redirect, a reply over 1 MB is not read, and a model that
+declines (`stop_reason: refusal`) has given no answer.
+
+**What a prompt may contain.** Numbers and words from MIRAGE's own fixed lists.
+
+| job | is sent | is never sent |
+| --- | --- | --- |
+| analyst, false-positive check | the detector's own sentences (percentages, pace, payload class names), counts, the stance taken, whether a decoy touch came from an address the session used | paths, addresses, user agents, the decoy's location, actor labels |
+| second look | counts and fixed names (`mirage/skeptic.py: sheet`) | paths, payloads |
+| decoy text | naming convention, stack, a file name from a fixed list | the app's real paths, the decoy's path, the bait — the model writes around placeholders and the token is filled in afterwards |
+| fix writer | the kind of weakness; the route and its parameter names **only when visitors use them too** | anything only the attacker sent |
+| agent lure | a step number | everything else |
+
+This is a privacy rule (a hosted model learns nothing about the site or its
+visitors) and a prompt-injection rule at once: in the Autonomous mode the
+analyst's answer can lower the response, so nothing the attacker wrote may stand
+in front of it. `tests/test_model_prompts.py` plants a marker in every string an
+attacker or the site could supply and searches each prompt for it.
+
+**The spend limit** (`mirage/spend.py`). An attacker chooses how many actors
+MIRAGE sees, so without a ceiling he chooses the bill. Every model `watch` hands
+to a job is behind one `Meter`:
+
+- it counts questions and tokens per job (the backend's own figures; four bytes
+  a token when it gives none) and the Models page shows them;
+- past `MIRAGE_MODEL_CALLS_PER_HOUR` (200) or `MIRAGE_MODEL_TOKENS_PER_HOUR`
+  (500000) the job gets no answer — the path every job already has for "no
+  model", so the rules decide;
+- the last quarter of an hour's questions is kept for the second look, so a
+  flood of flagged actors cannot starve the one job that can stop a wrong closure;
+- reaching a limit is announced once (`MODEL LIMIT …`, the notifier's channels)
+  and shown on the main page and the Models page until the hour is over;
+- the operator's **Test** is counted and never refused; an unreadable setting is
+  the default, never "no limit".
+
+It is a count per process, post-paid for tokens (the questions already on their
+way can pass the token limit), and not a price: the bound in money is the token
+limit times your model's price. `trap` and the one-shot commands (`scan`,
+`report`, `decoy`) use the same limits; `--adaptive-agents` keeps its own
+smaller budget.
 
 ## Closing a path: three promises
 
@@ -337,7 +383,18 @@ Why it is built this way:
 - **It never blocks the loop.** `Skeptic.look()` returns the rule's review at
   once, marked *pending* while the model is out; one worker thread asks, each
   finding once. In Autonomous mode `HoleWatch` does not act on a pending
-  review; after twenty seconds it stops waiting and the rule decides.
+  review; after `MIRAGE_SECOND_LOOK_WAIT` seconds (default 20, at most 300) it
+  stops waiting and the rule decides — the reason then reads "the rule's second
+  look (no model answered)". Verdicts and fixes run on separate lines, so a
+  verdict a closure may be waiting on never queues behind a fix.
+- **A doubt that arrives too late does not reopen the path.** The closure is
+  bounded and reaches only him, and a model that is wrong must not reopen a real
+  hole. The operator is told at once (`SECOND LOOK DOUBTS …`), the card says the
+  path is closed all the same, and the Reopen button is his.
+- **The reviewer is given a rubric, not an invitation.** Its prompt lists the
+  innocent explanations and what each predicts about the numbers. Asked merely to
+  "argue the innocent case", a real local model doubted everything
+  (`experiments/second_look/RESULTS.md`).
 - **Deterministic mode asks no model**, here as everywhere.
 
 The same worker then asks the main model to write the fix shown on the

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from .brain import facts_text
 from .detector import has_attack_payload, verdict_confidently_hostile
-from .llm import ENV_BASE, ENV_KEY, ENV_MODEL, Llm
+from .llm import ENV_API, ENV_BASE, ENV_EFFORT, ENV_KEY, ENV_MODEL, Llm, api_for, effort_from
 
 if TYPE_CHECKING:
     from .brain import Assessment
@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 ENV_VERIFIER_BASE = "MIRAGE_VERIFIER_BASE"
 ENV_VERIFIER_MODEL = "MIRAGE_VERIFIER_MODEL"
 ENV_VERIFIER_KEY = "MIRAGE_VERIFIER_KEY"
+ENV_VERIFIER_API = "MIRAGE_VERIFIER_API"
+ENV_VERIFIER_EFFORT = "MIRAGE_VERIFIER_EFFORT"
 
 _SYSTEM = (
     "You are a skeptical blue-team reviewer whose only job is to catch FALSE "
@@ -111,7 +113,11 @@ def verifier_from_env() -> Llm | None:
     if not base or not model:
         return None
     api_key = os.environ.get(ENV_VERIFIER_KEY) or os.environ.get(ENV_KEY)
-    return Llm(base_url=base, model=model, api_key=api_key)
+    # The main backend's dialect applies only while the address is the main one's.
+    declared = os.environ.get(ENV_VERIFIER_API) or (
+        None if os.environ.get(ENV_VERIFIER_BASE) else os.environ.get(ENV_API))
+    return Llm(base_url=base, model=model, api_key=api_key, api=api_for(base, declared),
+               effort=effort_from(os.environ.get(ENV_VERIFIER_EFFORT) or os.environ.get(ENV_EFFORT)))
 
 
 def _ask(incident: Incident, assessment: Assessment | None, llm: Llm,

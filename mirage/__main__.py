@@ -61,7 +61,7 @@ from .approval import Mode as ApprovalMode
 from .answers import Answer
 from .attribution import follow
 from .holes import HoleWatch, find as find_holes
-from .skeptic import Skeptic
+from .skeptic import PATIENCE_SECONDS, Skeptic
 from .models import Assignments, defined_models, remember_assignment, remembered_assignments
 from .closures import DEFAULT_MINUTES, MAX_MINUTES, Announcer, ClosureRefused, Closures, Outcome
 from .mode import ModeSwitch, OperatingMode, remember_mode, remembered_mode, starting_mode
@@ -80,6 +80,7 @@ from .engine import DEFAULT_WINDOW, Engine
 from .fingerprint import extract_features
 from .ingest import read_all
 from .llm import from_env
+from .spend import ENV_CALLS, ENV_TOKENS, meter_from_env
 from .memory import DEFAULT_DB, ActorMemory
 from .mimicry import body_for, previews_for
 from .notify import Notifier, notifier_from_env
@@ -312,13 +313,16 @@ def _watch(args: argparse.Namespace) -> None:
     actuator = Actuator(store) if store is not None else None
     closes_everyone = _agent_closes_everyone()
     closures = Closures(store, agent_closes_everyone=closes_everyone) if store is not None else None
-    skeptic = Skeptic()
+    skeptic = Skeptic(patience=_second_look_wait())
     hole_watch = HoleWatch(closures, notifier.tell, skeptic=skeptic) if closures is not None else None
     # Which model does which job: defined by the environment, assigned in the console.
     defined, unusable = defined_models(llm, verifier_llm)
+    # Every question to a model goes past one meter: counted per job, and no more
+    # than the hour's allowance — reaching it is announced like any other alert.
+    meter = meter_from_env(on_limit=lambda message: notifier.tell(message, "model_limit"))
     models = Assignments(defined, problems=unusable, remembered=_remembered_models(store),
                          remember=(lambda role, name: remember_assignment(store, role, name))
-                         if store is not None else None)
+                         if store is not None else None, meter=meter)
 
     def apply(mode: OperatingMode) -> None:
         _apply_mode(mode, approvals=approvals, responder=responder, analyst=analyst, verifier=verifier,
@@ -359,6 +363,9 @@ def _watch(args: argparse.Namespace) -> None:
     print(f"models: {models.summary()} (reassign them on the console's Models page)")
     for problem in unusable:
         print(f"models: {problem}")
+    if models.available:
+        print(f"models: at most {meter.max_calls} questions and {meter.max_tokens} tokens an hour, all jobs "
+              f"together ({ENV_CALLS}, {ENV_TOKENS}); past that the rules decide and you are told")
     if actuator is not None:
         print("enforcement: a cleared SLOW is sent to the edge as an expiring directive; "
               "the console shows whether an edge is carrying it out")
@@ -517,6 +524,25 @@ def _closures(args: argparse.Namespace) -> None:
         store.close()
 
 
+def _metered():
+    """The meter for a command that runs once over a log: the same hourly limits
+    as `watch` (mirage.spend), and reaching one is said on stderr."""
+    return meter_from_env(on_limit=lambda message: print(message, file=sys.stderr))
+
+
+def _second_look_wait(env=os.environ) -> float:
+    """How long, in the autonomous mode, a closure waits for the second agent's
+    verdict before the rule's own check decides (MIRAGE_SECOND_LOOK_WAIT, seconds;
+    0 = never wait; at most five minutes)."""
+    try:
+        seconds = float(str(env.get("MIRAGE_SECOND_LOOK_WAIT", "")).strip())
+    except ValueError:
+        return PATIENCE_SECONDS
+    if seconds != seconds:                 # not a number
+        return PATIENCE_SECONDS
+    return min(max(seconds, 0.0), 300.0)
+
+
 def _remembered_models(store) -> dict[str, str]:
     if store is None:
         return {}
@@ -601,8 +627,9 @@ def _scan(args: argparse.Namespace) -> None:
     for record in records:
         engine.add(record)
     incidents = engine.incidents()
-    analyst = Analyst(from_env())
-    verifier = Verifier(verifier_from_env())
+    meter = _metered()
+    analyst = Analyst(meter.bound(from_env(), "analyst"))
+    verifier = Verifier(meter.bound(verifier_from_env(), "verifier"))
     contexts = context_by_actor(incidents)
     secret = load_or_create()
     assessments, packages, verdicts = {}, {}, {}
@@ -613,7 +640,7 @@ def _scan(args: argparse.Namespace) -> None:
         assessments[actor] = analyst.assess(incident, contexts.get(actor))
         verdicts[actor] = verifier.review(incident, assessments[actor], contexts.get(actor))
         packages[actor] = evidence.build(incident, secret, assessment=assessments[actor])
-    previews = previews_for(responder.app, incidents, from_env())
+    previews = previews_for(responder.app, incidents, meter.bound(from_env(), "decoy"))
     with open(args.output, "w", encoding="utf-8") as handle:
         handle.write(render(incidents, assessments=assessments, evidence=packages,
                             decoy_previews=previews, verifications=verdicts))
@@ -629,8 +656,9 @@ def _report(args: argparse.Namespace) -> None:
     for record in records:
         engine.add(record)
     incidents = engine.incidents()
-    analyst = Analyst(from_env())
-    verifier = Verifier(verifier_from_env())
+    meter = _metered()
+    analyst = Analyst(meter.bound(from_env(), "analyst"))
+    verifier = Verifier(meter.bound(verifier_from_env(), "verifier"))
     contexts = context_by_actor(incidents)
     secret = load_or_create()
     entries = []
@@ -738,7 +766,7 @@ def _decoy(args: argparse.Namespace) -> None:
         print("no hostile actors flagged — no decoys minted")
         return
 
-    llm = from_env()
+    llm = _metered().bound(from_env(), "decoy")
     source = f"LLM ({llm.model})" if llm else "deterministic fallback"
     print(f"minting decoys for {len(flagged)} flagged actors — content via {source}:\n")
     for detection in flagged:
@@ -811,7 +839,11 @@ def _trap(args: argparse.Namespace) -> None:
     approvals = approval.from_env()
     autonomy = autonomy_from_env()
     llm = from_env()
-    analyst = Analyst(llm)
+    notifier = notifier_from_env()
+    # The lure asks a model once per step an attacker walks, so here too every
+    # question goes past the meter (mirage.spend).
+    meter = meter_from_env(on_limit=lambda message: notifier.tell(message, "model_limit"))
+    analyst = Analyst(meter.bound(llm, "analyst"))
     responder = _responder(records, approvals, autonomy, analyst.suggested_stance)
     tripwire = Tripwire()
     engine = Engine(memory=_known_actors(), responder=responder, tripwire=tripwire)
@@ -820,16 +852,15 @@ def _trap(args: argparse.Namespace) -> None:
 
     watermarker = Watermarker(responder.app, load_or_create(), LinkageStore())
     agentbait = AgentBait(load_or_create(), LinkageStore(_AGENTBAIT_DB))
-    agentlure = AgentLure(load_or_create(), LinkageStore(_AGENTLURE_DB), llm)
+    agentlure = AgentLure(load_or_create(), LinkageStore(_AGENTLURE_DB), meter.bound(llm, "lure"))
     trap = Trap(tripwire=tripwire, watermarker=watermarker, agentbait=agentbait, agentlure=agentlure)
     decoys = [incident.response.decoy for incident in engine.incidents()
               if incident.response is not None and incident.response.decoy is not None]
     for decoy in decoys:
-        trap.arm(decoy, body_for(responder.app, decoy, llm))
+        trap.arm(decoy, body_for(responder.app, decoy, meter.bound(llm, "decoy")))
 
     threading.Thread(target=serve_trap, args=(trap, args.host, args.trap_port), daemon=True).start()
-    verifier = Verifier(verifier_from_env())
-    notifier = notifier_from_env()
+    verifier = Verifier(meter.bound(verifier_from_env(), "verifier"))
     threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
     base = f"http://{args.host}:{args.trap_port}"
     print(f"MIRAGE trap — console http://{args.host}:{args.port}  decoy surface {base}")
@@ -851,7 +882,7 @@ def _trap(args: argparse.Namespace) -> None:
     print(f"  curl {base}<path-from-A>                                # walking it is an agent signal; the key never arrives")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
-              llm=llm, verifier=verifier, approvals=approvals)
+              llm=meter.bound(llm, "decoy"), verifier=verifier, approvals=approvals)
     except KeyboardInterrupt:
         pass
 
@@ -932,7 +963,7 @@ def _agentbait(args: argparse.Namespace) -> None:
 def _agentlure(args: argparse.Namespace) -> None:
     records = read_all(args.logfile)
     store = LinkageStore(args.db) if args.db else LinkageStore(_AGENTLURE_DB)
-    lure = AgentLure(load_or_create(), store, from_env())
+    lure = AgentLure(load_or_create(), store, _metered().bound(from_env(), "lure"))
 
     engine = Engine()
     for record in records:

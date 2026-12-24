@@ -203,6 +203,49 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual((final.pending, final.model, final.model_holds), (False, "second-opinion", True))
 
 
+class TwoLinesTests(unittest.TestCase):
+    def test_a_verdict_never_waits_behind_a_fix(self):
+        """The fix takes a model as long as the verdict does. A second finding's
+        verdict — a closure may be waiting on it — must not queue behind it."""
+        writing = threading.Event()
+
+        def slow_fix(system, user):
+            writing.wait(5)
+            return "1. Fix it."
+        self.addCleanup(writing.set)
+        skeptic = Skeptic(Model(HOLDS), Model(slow_fix, "fix-writer"))
+        skeptic.look(case())
+        skeptic.look(case(path="/login"))
+        deadline = time.time() + 3
+        while time.time() < deadline and not (skeptic.look(case()).model and skeptic.look(case(path="/login")).model):
+            time.sleep(0.02)
+        first, second = skeptic.look(case()), skeptic.look(case(path="/login"))
+        self.assertEqual((first.model_holds, second.model_holds, first.fix, second.fix), (True, True, "", ""))
+        writing.set()
+        deadline = time.time() + 3
+        while time.time() < deadline and not skeptic.look(case(path="/login")).fix:
+            time.sleep(0.02)
+        self.assertEqual(skeptic.look(case(path="/login")).fix, "1. Fix it.")
+
+    def test_with_only_a_writer_the_rule_answers_at_once_and_the_fix_follows(self):
+        skeptic = Skeptic(None, Model("1. Fix it.", "fix-writer"))
+        first = skeptic.look(case())
+        self.assertEqual((first.pending, first.upheld), (False, True))
+        deadline = time.time() + 3
+        while time.time() < deadline and not skeptic.look(case()).fix:
+            time.sleep(0.02)
+        self.assertEqual(skeptic.look(case()).fix_model, "fix-writer")
+
+
+class WaitSettingTests(unittest.TestCase):
+    def test_the_wait_is_read_from_the_environment_within_bounds(self):
+        from mirage.__main__ import _second_look_wait
+        for value, expected in (("", 20.0), ("90", 90.0), (" 0 ", 0.0), ("-5", 0.0), ("9999", 300.0),
+                                ("soon", 20.0), ("nan", 20.0)):
+            self.assertEqual(_second_look_wait({"MIRAGE_SECOND_LOOK_WAIT": value}), expected, value)
+        self.assertEqual(_second_look_wait({}), 20.0)
+
+
 class ConsoleTests(unittest.TestCase):
     REVIEW = Review(False, "the answer follows his input", model="qwen<3>", model_holds=False,
                     model_says='<script>alert(1)</script> too few requests',
@@ -225,6 +268,14 @@ class ConsoleTests(unittest.TestCase):
                                 look=Review(True, "it follows his input"), fix=("rule-based text",)), "tok")
         self.assertIn("rule-based text", page)
         self.assertIn('<span class="badge ok">Holds</span>', page)
+
+    def test_a_closed_path_the_second_look_doubts_says_it_is_closed_all_the_same(self):
+        closed = _finding(Finding("/api/orders", False, "closed", "SQL injection", until=9.0, enforced=True,
+                                  look=self.REVIEW), "tok")
+        self.assertIn("The path is closed all the same", closed)
+        proposed = _finding(Finding("/api/orders", False, "proposed", "SQL injection", proposal_id="ab" * 8,
+                                    look=self.REVIEW), "tok")
+        self.assertNotIn("closed all the same", proposed)
 
     def test_a_finding_nobody_reviewed_has_no_such_row(self):
         self.assertNotIn("Second look", _finding(Finding("/api/orders", False, "closed", "by hand"), "tok"))

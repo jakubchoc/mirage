@@ -37,6 +37,7 @@ _LURE_LEAVES = (
     "internal", "admin", "private", "old", "credentials", "keys",
 )
 
+LURE_LEAVES = _LURE_LEAVES      # the fixed list a decoy's last word is drawn from
 _TOKEN_HEX = 16
 
 

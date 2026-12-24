@@ -30,7 +30,7 @@ from .incident import Incident
 from .response import Stance
 from .tripwire import Touch
 from .skeptic import Review
-from .models import View as ModelsView
+from .models import View as ModelsView, label_of
 
 if TYPE_CHECKING:
     from .actuator import Outcome
@@ -107,6 +107,7 @@ class Posture:
     edge_closing: bool | None = None      # an edge is closing paths; None: not known
     mode: str | None = None               # the operating mode (mirage.mode), when it is switchable here
     choices: tuple = ()                   # mirage.mode.Choice for each mode, in order
+    models_limited: str = ""              # "others" / "all": the hour's model allowance is used (mirage.spend)
 
 
 @dataclass(frozen=True)
@@ -239,7 +240,7 @@ def render_models(view: ModelsView, csrf_token: str = "", asking: bool = True,
     given a key to show (mirage.models)."""
     token = f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
     if view.models:
-        body = _jobs_panel(view, token, asking) + _models_panel(view, token)
+        body = _jobs_panel(view, token, asking) + _spend_panel(view) + _models_panel(view, token)
     else:
         body = ('<div class="vuln-empty">No model is configured, so MIRAGE runs on its rules alone. Define one '
                 'in the environment of <code>watch</code> — <code>MIRAGE_LLM_BASE</code> and '
@@ -254,8 +255,10 @@ def render_models(view: ModelsView, csrf_token: str = "", asking: bool = True,
              '<code>MIRAGE_LLM_*</code>, <code>MIRAGE_VERIFIER_*</code>, and <code>MIRAGE_MODEL_&lt;NAME&gt;_BASE</code> / '
              '<code>_MODEL</code> / <code>_KEY</code> for any further one — and read when it starts. This page only '
              'chooses among them: it cannot add a model, change an address, or show a key. <b>Test</b> sends the '
-             'model one short question. The edge and <code>trap</code> are separate processes and read '
-             '<code>MIRAGE_LLM_*</code> themselves.</div>')
+             'model one short question. What a model is sent is numbers and words from MIRAGE\'s own lists — '
+             'no request path, address or text an attacker wrote; the one exception is the fix writer, which is '
+             'given a route and its parameter names when your visitors use them too. The edge asks no model; '
+             '<code>trap</code> is a separate process and reads <code>MIRAGE_LLM_*</code> itself.</div>')
     refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
     return _PAGE.format(
         refresh=refresh, nav=_nav("Models", True), title="Models",
@@ -285,6 +288,48 @@ def _jobs_panel(view: ModelsView, token: str, asking: bool) -> str:
             f'{idle}{"".join(rows)}</div>')
 
 
+def _spend_panel(view: ModelsView) -> str:
+    """What has been asked this hour, against the limit — so the bill is never a
+    surprise, and a model that has stopped being asked is never a silent one."""
+    spend = view.spend
+    if spend is None:
+        return ""
+    minutes = max(1, round(spend.resets_in / 60))
+    if spend.limited == "all":
+        badge = '<span class="badge pending">Limit reached</span>'
+        meaning = f"No model is asked for about {minutes} min. Until then MIRAGE decides by its rules alone."
+    elif spend.limited == "others":
+        badge = '<span class="badge pending">Second look only</span>'
+        meaning = (f"The {max(0, spend.max_calls - spend.calls):,} questions left this hour are kept for the second "
+                   f"look at a hole; the other jobs fall back to the rules for about {minutes} min.")
+    else:
+        badge = '<span class="badge ok">Within the limit</span>'
+        meaning = f"The count starts again in about {minutes} min."
+    rows = [f'<div class="clos" data-spend="total">{badge}<span class="clos-txt"><b>{spend.calls:,}</b> of '
+            f'{spend.max_calls:,} questions and <b>{spend.tokens:,}</b> of {spend.max_tokens:,} tokens used this '
+            f'hour<span class="clos-effect">{html.escape(meaning)}</span></span></div>']
+    for job in spend.jobs:
+        bits = [f"{job.calls:,} question(s)",
+                f"{job.tokens_in:,} tokens in, {job.tokens_out:,} out" + (" (partly estimated)" if job.estimated else "")]
+        if job.unanswered:
+            bits.append(f"{job.unanswered:,} without a usable answer")
+        if job.refused:
+            bits.append(f"{job.refused:,} not asked because of the limit")
+        rows.append(f'<div class="clos" data-spend="{html.escape(job.job, quote=True)}"><span class="clos-txt">'
+                    f'<b>{html.escape(label_of(job.job))}</b> {html.escape(" · ".join(bits))}</span></div>')
+    if not spend.jobs:
+        rows.append('<div class="clos"><span class="clos-txt">No model has been asked this hour.</span></div>')
+    rows.append(
+        f'<div class="clos"><span class="clos-txt"><span class="clos-effect">Since this <code>watch</code> started: '
+        f'{spend.total_calls:,} question(s), {spend.total_tokens:,} tokens. The limits are '
+        f'<code>MIRAGE_MODEL_CALLS_PER_HOUR</code> and <code>MIRAGE_MODEL_TOKENS_PER_HOUR</code> in its environment; '
+        f'the last {spend.kept:,} questions of an hour are kept for the second look at a hole, so a flood of '
+        f'flagged actors cannot use them up first. Past a limit a job gets no answer and the rules decide — and '
+        f'you are told.</span></span></div>')
+    return (f'<div class="closures"><div class="clos-head">{_icon("zap")}Asked this hour</div>'
+            f'{"".join(rows)}</div>')
+
+
 def _models_panel(view: ModelsView, token: str) -> str:
     rows = []
     for model in view.models:
@@ -305,6 +350,8 @@ def _models_panel(view: ModelsView, token: str) -> str:
             f'<span class="clos-txt"><b>{name}</b> <code>{html.escape(model.model_id)}</code> at '
             f'<code>{html.escape(model.where)}</code> · {"key set" if model.has_key else "no key"} · defined by '
             f'<code>{html.escape(model.source)}</code>'
+            f'{" · asked through " + html.escape(model.speaks) if model.speaks else ""}'
+            f'{" · effort " + html.escape(model.effort) if model.effort else ""}'
             f'<span class="clos-effect">Does: {html.escape(", ".join(model.jobs) or "nothing at the moment")}</span>'
             f'<span class="clos-effect">{state}</span></span>'
             f'<button{" disabled" if model.testing else ""}>Test</button></form>')
@@ -362,7 +409,7 @@ def _finding(finding: Finding, csrf_token: str) -> str:
         why += f' <span class="vuln-by">— {html.escape(finding.by)}</span>'
     rows = [("Why", why), ("How it was found", _probes(finding.probes))]
     if finding.look is not None:
-        rows.append(("Second look", _second_look(finding.look)))
+        rows.append(("Second look", _second_look(finding.look, finding.status == "closed")))
     if finding.attacker and finding.status != "earlier":
         rows.append(("Closed to", f"one attacker — {_his(finding.attacker)}. Everyone else keeps using "
                                   f"the path. An address MIRAGE later links to him is added; one it has "
@@ -455,7 +502,7 @@ def _close_buttons(verb: str, minutes: float, for_attacker: bool) -> str:
             f'<button formaction="/closures/accept" name="scope" value="everyone">Close for everyone</button>')
 
 
-def _second_look(review: Review | None) -> str:
+def _second_look(review: Review | None, closed: bool = False) -> str:
     """How a finding fared when MIRAGE tried to explain it away (mirage.skeptic):
     the rule's sentence, and a model's when one reviewed it. Every word of a
     model is escaped; it is shown, never acted on from here."""
@@ -475,6 +522,9 @@ def _second_look(review: Review | None) -> str:
         parts.append("A model's opinion is still out.")
     if review.note:
         parts.append(f"({html.escape(review.note)}.)")
+    if closed and not review.pending and not review.upheld:
+        # Closed before the doubt arrived, or by the operator's own button: said, not hidden.
+        parts.append("The path is closed all the same — until it expires or you reopen it.")
     return f'{badge} <span class="look-txt">{" ".join(parts)}</span>'
 
 
@@ -651,6 +701,14 @@ def _edge_bar(posture: Posture, items: list[str] | None = None) -> str:
         items.append(_posture_item("Closing paths", "off", "Not enforcing",
                                    "no MIRAGE edge is reading directives, so closing a path changes nothing",
                                    "python -m mirage edge"))
+    if posture.models_limited == "all":
+        items.append(_posture_item("Asking a model", "off", "Limit reached",
+                                   "this hour's allowance of questions to a model is used; until it starts "
+                                   "again MIRAGE decides by its rules alone", "MIRAGE_MODEL_CALLS_PER_HOUR"))
+    elif posture.models_limited == "others":
+        items.append(_posture_item("Asking a model", "off", "Second look only",
+                                   "most of this hour's questions to a model are used; the rest are kept "
+                                   "for the second look at a hole", "MIRAGE_MODEL_CALLS_PER_HOUR"))
     return f'<div class="posture">{"".join(items)}</div>' if items else ""
 
 

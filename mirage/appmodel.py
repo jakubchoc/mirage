@@ -32,6 +32,10 @@ _STACK_SIGNS = (
 )
 
 
+STACK_NAMES = frozenset(name for _, name in _STACK_SIGNS)
+NAMINGS = frozenset({"kebab-case", "snake_case", "camelCase", "lowercase"})
+
+
 @dataclass(frozen=True)
 class AppModel:
     known_paths: list[str]            # the real surface — paths the app served (200)

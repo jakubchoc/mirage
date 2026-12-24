@@ -11,15 +11,18 @@
 # Point an LLM at MIRAGE with the MIRAGE_LLM_* variables (optional; a local model
 # needs no key). Copy .env.example to .env and compose reads it — see DEPLOY.md.
 
-# The LLM backend is shared: the edge uses it to write believable decoy content,
-# the console uses it for the analyst and the false-positive verifier. Every value
-# is optional — unset leaves MIRAGE on its deterministic fallback.
+# The LLM backend belongs to the console (`watch`): the analyst, the second
+# opinions, the fix writer and the decoy text. The edge asks no model, so the key
+# is NOT passed to it — the container that faces the internet holds no model key.
+# Every value is optional — unset leaves MIRAGE on its deterministic fallback.
 x-llm-env: &llm-env
   MIRAGE_LLM_BASE: "${MIRAGE_LLM_BASE:-}"
   MIRAGE_LLM_MODEL: "${MIRAGE_LLM_MODEL:-}"
   MIRAGE_LLM_KEY: "${MIRAGE_LLM_KEY:-}"
   MIRAGE_LLM_MAX_TOKENS: "${MIRAGE_LLM_MAX_TOKENS:-}"
   MIRAGE_LLM_TEMPERATURE: "${MIRAGE_LLM_TEMPERATURE:-}"
+  MIRAGE_LLM_API: "${MIRAGE_LLM_API:-}"
+  MIRAGE_LLM_EFFORT: "${MIRAGE_LLM_EFFORT:-}"
 
 services:
   edge:
@@ -35,7 +38,6 @@ services:
       - --log
       - /data/requests.jsonl
     environment:
-      <<: *llm-env
       MIRAGE_WATERMARK_TTL_DAYS: "${MIRAGE_WATERMARK_TTL_DAYS:-90}"
       # Who may set CF-Connecting-IP. Unset: the edge slows nobody (see DEPLOY.md).
       MIRAGE_TRUSTED_PROXIES: "${MIRAGE_TRUSTED_PROXIES:-}"
@@ -68,6 +70,12 @@ services:
       MIRAGE_VERIFIER_BASE: "${MIRAGE_VERIFIER_BASE:-}"
       MIRAGE_VERIFIER_MODEL: "${MIRAGE_VERIFIER_MODEL:-}"
       MIRAGE_VERIFIER_KEY: "${MIRAGE_VERIFIER_KEY:-}"
+      MIRAGE_VERIFIER_API: "${MIRAGE_VERIFIER_API:-}"
+      MIRAGE_VERIFIER_EFFORT: "${MIRAGE_VERIFIER_EFFORT:-}"
+      # The most MIRAGE asks a model in an hour, all jobs together (defaults: 200
+      # questions, 500000 tokens). Past it the rules decide and you are alerted.
+      MIRAGE_MODEL_CALLS_PER_HOUR: "${MIRAGE_MODEL_CALLS_PER_HOUR:-}"
+      MIRAGE_MODEL_TOKENS_PER_HOUR: "${MIRAGE_MODEL_TOKENS_PER_HOUR:-}"
       # A further model for the console's Models page, named "fast" (see
       # .env.example). Compose passes only the names listed here: copy these
       # lines under another name for each further model you define.
@@ -75,6 +83,9 @@ services:
       MIRAGE_MODEL_FAST_MODEL: "${MIRAGE_MODEL_FAST_MODEL:-}"
       MIRAGE_MODEL_FAST_KEY: "${MIRAGE_MODEL_FAST_KEY:-}"
       MIRAGE_MODEL_FAST_MAX_TOKENS: "${MIRAGE_MODEL_FAST_MAX_TOKENS:-}"
+      MIRAGE_MODEL_FAST_API: "${MIRAGE_MODEL_FAST_API:-}"
+      MIRAGE_MODEL_FAST_EFFORT: "${MIRAGE_MODEL_FAST_EFFORT:-}"
+      MIRAGE_SECOND_LOOK_WAIT: "${MIRAGE_SECOND_LOOK_WAIT:-}"
       MIRAGE_NOTIFY_WEBHOOK: "${MIRAGE_NOTIFY_WEBHOOK:-}"
       MIRAGE_MODE: "${MIRAGE_MODE:-}"
       MIRAGE_AGENT_CLOSES: "${MIRAGE_AGENT_CLOSES:-}"

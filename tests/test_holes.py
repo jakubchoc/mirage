@@ -428,6 +428,61 @@ class SecondLookTests(WatchCase):
         self.assertEqual(reviewer.asked, 1)
 
 
+class SlowModelTests(WatchCase):
+    """A real model can take longer than a closure is willing to wait."""
+    autonomous = True
+
+    def slow(self, verdict: str):
+        gate, now = threading.Event(), [0.0]
+        self.addCleanup(gate.set)
+        self.watch = HoleWatch(self.closures, lambda message, kind, **fields: self.told.append((kind, message)),
+                               clock=self.clock,
+                               skeptic=Skeptic(Reviewer(verdict, gate), patience=20.0, clock=lambda: now[0]))
+        return gate, now
+
+    def answered(self):
+        deadline = time.time() + 3
+        while time.time() < deadline and not self.watch.reviews().get(PATH, None).model:
+            self.watch.poll([self.incident])
+            time.sleep(0.02)
+        return self.watch.reviews()[PATH]
+
+    def test_after_the_wait_the_rule_decides_and_the_reason_says_no_model_answered(self):
+        gate, now = self.slow("holds")
+        self.incident = _attacker((QUOTE, 500, SQL))
+        self.assertEqual(self.outcomes(self.incident), [])
+        now[0] = 25.0
+        self.assertEqual(self.outcomes(self.incident), [Outcome.CLOSED])
+        self.assertIn("the rule's second look (no model answered) agrees", self.closures.active()[0].reason)
+        gate.set()
+        self.assertTrue(self.answered().upheld)
+        self.assertEqual([kind for kind, _ in self.told if kind == "hole_doubted_late"], [])
+
+    def test_a_doubt_that_arrives_after_the_closure_is_told_once_and_the_closure_stands(self):
+        gate, now = self.slow("doubt")
+        self.incident = _attacker((QUOTE, 500, SQL))
+        self.outcomes(self.incident)
+        now[0] = 25.0
+        self.assertEqual(self.outcomes(self.incident), [Outcome.CLOSED])
+        gate.set()
+        review = self.answered()
+        self.assertEqual((review.upheld, review.model_holds), (False, False))
+        for _ in range(3):
+            self.outcomes(self.incident)
+        late = [message for kind, message in self.told if kind == "hole_doubted_late"]
+        self.assertEqual(len(late), 1)
+        self.assertIn("SECOND LOOK DOUBTS /api/orders", late[0])
+        self.assertIn("stays closed until it expires", late[0])
+        self.assertEqual(len(self.closures.active()), 1)             # a model that is wrong must not reopen a hole
+        self.assertEqual(self.waiting(), [])
+
+    def test_a_doubt_in_time_is_not_a_late_one(self):
+        self.watch = HoleWatch(self.closures, lambda message, kind, **fields: self.told.append((kind, message)),
+                               clock=self.clock, skeptic=Skeptic(Reviewer("doubt"), background=False))
+        self.assertEqual(self.outcomes(_attacker((QUOTE, 500, SQL))), [Outcome.PROPOSED])
+        self.assertEqual([kind for kind, _ in self.told if kind == "hole_doubted_late"], [])
+
+
 class AdvisorSecondLookTests(WatchCase):
     def test_the_operator_is_asked_at_once_and_the_review_follows(self):
         gate = threading.Event()

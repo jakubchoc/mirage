@@ -71,13 +71,18 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_UPSTREAM` | your app's base URL (required) | — |
 | `MIRAGE_EDGE_BIND` | host interface the edge publishes on | `0.0.0.0` |
 | `MIRAGE_WATERMARK_TTL_DAYS` | days to retain watermark mappings in the edge; `0` disables automatic deletion | `90` |
-| `MIRAGE_LLM_BASE` | an OpenAI-compatible endpoint for decoy content + the analyst | unset (deterministic fallback) |
+| `MIRAGE_LLM_BASE` | the model's address: an OpenAI-compatible endpoint, or the Claude Messages API (`https://api.anthropic.com/v1`) | unset (deterministic fallback) |
 | `MIRAGE_LLM_MODEL` | model id at that endpoint | unset |
-| `MIRAGE_LLM_KEY` | bearer token, if the endpoint needs one | unset |
+| `MIRAGE_LLM_KEY` | the key, if the endpoint needs one. Only the console needs it — the edge asks no model | unset |
+| `MIRAGE_LLM_API` | `openai` or `anthropic`: which API the address speaks | by the address (`anthropic` for api.anthropic.com) |
+| `MIRAGE_LLM_EFFORT` | `low` … `max`: how hard the model thinks (Messages API only) | the model's default |
+| `MIRAGE_MODEL_CALLS_PER_HOUR` | the most questions MIRAGE asks a model in an hour, all jobs together; past it the rules decide and you are alerted. `0` asks none | `200` |
+| `MIRAGE_MODEL_TOKENS_PER_HOUR` | the same ceiling in tokens (in and out) | `500000` |
 | `MIRAGE_LLM_MAX_TOKENS` | cap on a generation | built-in default |
 | `MIRAGE_LLM_TEMPERATURE` | sampling temperature | endpoint default |
-| `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the second opinions — the false-positive verifier, and the second look at a hole an attacker found — on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
-| `MIRAGE_MODEL_<NAME>_BASE` / `_MODEL` / `_KEY` / `_MAX_TOKENS` | define a further model named `<name>` (letters and digits, up to 8 of them); which job each model does is then chosen on the console's Models page. With Docker, `docker-compose.yml` passes the `FAST` slot; copy those lines for another name | none |
+| `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` / `_API` / `_EFFORT` | run the second opinions — the false-positive verifier, and the second look at a hole an attacker found — on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
+| `MIRAGE_SECOND_LOOK_WAIT` | seconds an autonomous closure waits for the second agent's verdict before the rule's own check decides (0–300). A local model can need a minute or more | `20` |
+| `MIRAGE_MODEL_<NAME>_BASE` / `_MODEL` / `_KEY` / `_MAX_TOKENS` / `_API` / `_EFFORT` | define a further model named `<name>` (letters and digits, up to 8 of them); which job each model does is then chosen on the console's Models page. With Docker, `docker-compose.yml` passes the `FAST` slot; copy those lines for another name | none |
 | `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
 | `MIRAGE_MODE` | the mode a fresh console starts in: `deterministic` (rules only), `advisor` (AI advises, you approve) or `autonomous` (AI acts; needs a model). The console's own switch overrides it and is remembered | `advisor` with a model, `deterministic` without |
 | `MIRAGE_AGENT_CLOSES` | how far an agent may go when it closes a path by itself (Autonomous mode only): `attacker` — only to the attacker's addresses; `everyone` — it may also close a path for every client. MIRAGE's own hole watch never closes for everyone, whatever this says | `attacker` |
@@ -103,9 +108,10 @@ never escalate past a confidently-hostile verdict, so a marginal signal is never
 tarpitted or routed to a decoy on a model's say-so alone. See
 [`docs/architecture.md`](docs/architecture.md).
 
-The LLM backend is shared: the **edge** uses it to write believable decoy
-content, the **console** uses it for the analyst and the verifier, and the
-console is where operator notifications fire. A local model (LM Studio, Ollama)
+The LLM backend belongs to the **console** (`watch`): the analyst, the two second
+opinions, the fix writer and the decoy text, and it is where operator
+notifications fire. The **edge** asks no model, so the key is not passed to the
+one container that faces the internet. A local model (LM Studio, Ollama)
 needs no key and no network exit — from inside the container reach it on the host
 via `host.docker.internal`, e.g. `MIRAGE_LLM_BASE=http://host.docker.internal:1234/v1`.
 

@@ -334,7 +334,8 @@ def _reason(hole: Hole, review: Review) -> str:
     """The finding in one line, with how the second look went once it is in."""
     if not hole.confirmed or review.pending:
         return hole.reason
-    return f"{hole.reason} — second look {'agrees' if review.upheld else 'doubts it'}"
+    who = "second look" if review.model else "the rule's second look (no model answered)"
+    return f"{hole.reason} — {who} {'agrees' if review.upheld else 'doubts it'}"
 
 
 class HoleWatch:
@@ -354,6 +355,8 @@ class HoleWatch:
         self._skeptic = skeptic or Skeptic()       # with no model: the rule's second look alone
         self._asked: dict[str, tuple[Hole, bool]] = {}
         self._said: set[str] = set()
+        self._closed: set[str] = set()             # paths this watch closed by itself
+        self._late: set[str] = set()               # ... whose late doubt the operator was told of
         self._seen: dict[str, tuple[Hole, Review]] = {}
         self._lock = threading.Lock()
 
@@ -373,6 +376,8 @@ class HoleWatch:
         holes = find(incidents)
         for path in self._asked.keys() - {hole.path for hole in holes}:
             del self._asked[path]              # out of view; if he comes back it is news again
+            self._closed.discard(path)
+            self._late.discard(path)
         seen: dict[str, tuple[Hole, Review]] = {}
         try:
             return self._ask_about(holes, seen)
@@ -395,6 +400,7 @@ class HoleWatch:
                 hole = replace(hole, addresses=before[0].addresses)
             review = self._skeptic.look(hole.case)
             seen[hole.path] = (hole, review)
+            self._late_doubt(hole, review, active)
             acts = (hole.confirmed and bool(hole.addresses)
                     and self._clock() - hole.last_seen <= FRESH_SECONDS)
             if acts and review.pending and self._closures.agent_may_act:
@@ -420,10 +426,29 @@ class HoleWatch:
                 self._asked[hole.path] = (hole, certain)
                 continue
             self._asked[hole.path] = (hole, certain)
+            if answer.outcome is Outcome.CLOSED:
+                self._closed.add(hole.path)
             if answer.outcome is Outcome.PROPOSED:
                 waiting.add(hole.path)
             asked.append((hole, answer.outcome))
         return asked
+
+    def _late_doubt(self, hole: Hole, review: Review, active) -> None:
+        """The model answered after the path was closed on the rule's check, and
+        it doubts the finding. The closure stands — it is bounded, it reaches only
+        him, and a model that is wrong must not reopen a real hole — but the
+        operator is told at once, and the button that undoes it is his."""
+        if (hole.path not in self._closed or hole.path in self._late or review.pending
+                or not review.model or review.model_holds is not False):
+            return
+        if not any(closure.covers(hole.path) and closure.addresses for closure in active):
+            return
+        self._late.add(hole.path)
+        if self._tell is not None:
+            self._tell(f"SECOND LOOK DOUBTS {hole.path}: the model ({review.model}) answered after the path was "
+                       f"closed to the attacker, and doubts the finding — {review.model_says} The path stays "
+                       f"closed until it expires; reopen it in the console if you agree.",
+                       "hole_doubted_late", path=hole.path, model=review.model)
 
     def _news(self, hole: Hole, certain: bool) -> bool:
         if hole.path not in self._asked:

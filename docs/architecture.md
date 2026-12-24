@@ -127,9 +127,11 @@ announced as an alert, remembered across restarts).
 
 Deterministic is a smaller MIRAGE on purpose: detection, the rule-based graded
 response, decoys and your own levers — no model-written analysis, no model-run
-verification, no agents. The mode governs **decisions**; filler text for decoys
-that the edge asks a configured model to write is not a decision and is not
-switched off by it (leave `MIRAGE_LLM_*` unset to call no model anywhere).
+verification, no agents. In this mode `watch` asks no model for anything, the
+decoy text it previews included. The **edge** is a separate process with its own
+`MIRAGE_LLM_*`: filler text it asks a model to write for a decoy is not a
+decision and is not switched off by the mode (leave `MIRAGE_LLM_*` unset in the
+edge's environment to call no model there).
 
 Whatever the mode, the **safety floor does not move**: a model can talk the
 response down freely, but nothing escalates past a verdict the deterministic
@@ -141,6 +143,40 @@ Advisor when a model is configured and Deterministic when none is. Autonomous is
 never a default — it has to be asked for — and without a model it falls back to
 Advisor. (The older `MIRAGE_AUTONOMY` / `MIRAGE_APPROVAL` are still read, as a
 way to pick the starting mode.)
+
+## Which model does which job
+
+`watch` asks a model for five jobs — analyst, false-positive check, second look
+at a hole, fix writer, decoy text — and each can go to a different model
+(`mirage/models.py`). Two acts are kept apart:
+
+| act | where | what it can say |
+| --- | --- | --- |
+| **defining** a model | the environment of `watch`, read at start: `MIRAGE_LLM_*` ("main"), `MIRAGE_VERIFIER_*` ("verifier", listed when it differs from main), `MIRAGE_MODEL_<NAME>_BASE` / `_MODEL` / `_KEY` / `_MAX_TOKENS` (up to 8 more) | an address, a model id, a key |
+| **assigning** a model | the console's Models page (`POST /models/assign`, guarded like every write) | a job from the fixed list and the **name** of a defined model — nothing else |
+
+Why the console may not define one: an address typed into a web form is a way to
+make MIRAGE send its prompts, and a key, to a server of someone else's choosing;
+a key shown on a page is a key that can be read off it. So the page has no such
+field, shows only the scheme and host of an address (a path or a query may be a
+secret too), and says "key set" or "no key". A definition that cannot be used
+is reported by variable name, never by value. Same shape as closing a path: the
+console can act only on what already exists.
+
+- Defaults: the verifier's model takes both second opinions, main everything
+  else; with one model defined it does every job.
+- A change is applied at once under the mode in force (only the job that
+  changed is reset, so the others keep what they have already written), announced
+  as an alert, and remembered in `directives.db` — as a name. At the next start
+  the name is looked up in the environment again; one that is no longer defined
+  is not used and the page says so. A name planted in that file can therefore
+  select only a model the operator configured.
+- **Test** asks a model one short fixed question out of band, at most once per
+  ten seconds per model, and shows whether it answered.
+- A second opinion assigned to the same model as the analyst is flagged on the
+  page; it is allowed, and weaker.
+- Not covered: the edge and `trap` (separate processes, `MIRAGE_LLM_*` only)
+  and the experimental `--adaptive-agents`, which stay on main.
 
 ## Closing a path: three promises
 
@@ -378,6 +414,9 @@ closed by hand before any attack shows a reason and no finder.
 - **The console is not a public surface.** It binds `127.0.0.1`; every write
   needs the right `Host`, the page's own per-process token, and (when a browser
   sends one) an `Origin` that is the console itself.
+- **The console cannot be made to talk to another model server.** It assigns
+  jobs among the models the environment defines, by name; it takes no address and
+  no key and shows none.
 - **A closure for one attacker cannot be pointed at someone else.** Addresses
   reach it only from sessions MIRAGE flagged, as reported by a proxy the operator
   declared. A forged header is dropped, a decoy link opened by a lured bystander

@@ -77,6 +77,7 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_LLM_MAX_TOKENS` | cap on a generation | built-in default |
 | `MIRAGE_LLM_TEMPERATURE` | sampling temperature | endpoint default |
 | `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the second opinions — the false-positive verifier, and the second look at a hole an attacker found — on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
+| `MIRAGE_MODEL_<NAME>_BASE` / `_MODEL` / `_KEY` / `_MAX_TOKENS` | define a further model named `<name>` (letters and digits, up to 8 of them); which job each model does is then chosen on the console's Models page. With Docker, `docker-compose.yml` passes the `FAST` slot; copy those lines for another name | none |
 | `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
 | `MIRAGE_MODE` | the mode a fresh console starts in: `deterministic` (rules only), `advisor` (AI advises, you approve) or `autonomous` (AI acts; needs a model). The console's own switch overrides it and is remembered | `advisor` with a model, `deterministic` without |
 | `MIRAGE_AGENT_CLOSES` | how far an agent may go when it closes a path by itself (Autonomous mode only): `attacker` — only to the attacker's addresses; `everyone` — it may also close a path for every client. MIRAGE's own hole watch never closes for everyone, whatever this says | `attacker` |

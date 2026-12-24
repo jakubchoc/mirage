@@ -62,6 +62,7 @@ from .answers import Answer
 from .attribution import follow
 from .holes import HoleWatch, find as find_holes
 from .skeptic import Skeptic
+from .models import Assignments, defined_models, remember_assignment, remembered_assignments
 from .closures import DEFAULT_MINUTES, MAX_MINUTES, Announcer, ClosureRefused, Closures, Outcome
 from .mode import ModeSwitch, OperatingMode, remember_mode, remembered_mode, starting_mode
 from .connectors import (
@@ -313,14 +314,23 @@ def _watch(args: argparse.Namespace) -> None:
     closures = Closures(store, agent_closes_everyone=closes_everyone) if store is not None else None
     skeptic = Skeptic()
     hole_watch = HoleWatch(closures, notifier.tell, skeptic=skeptic) if closures is not None else None
+    # Which model does which job: defined by the environment, assigned in the console.
+    defined, unusable = defined_models(llm, verifier_llm)
+    models = Assignments(defined, problems=unusable, remembered=_remembered_models(store),
+                         remember=(lambda role, name: remember_assignment(store, role, name))
+                         if store is not None else None)
 
     def apply(mode: OperatingMode) -> None:
         _apply_mode(mode, approvals=approvals, responder=responder, analyst=analyst, verifier=verifier,
-                    llm=llm, verifier_llm=verifier_llm, closures=closures, skeptic=skeptic)
+                    llm=llm, verifier_llm=verifier_llm, closures=closures, skeptic=skeptic, models=models)
 
-    switch = ModeSwitch(starting_mode(_remembered_mode(store), llm is not None),
-                        model_available=llm is not None, apply=apply, agent_closes_everyone=closes_everyone,
+    switch = ModeSwitch(starting_mode(_remembered_mode(store), models.available),
+                        model_available=models.available, apply=apply, agent_closes_everyone=closes_everyone,
                         remember=(lambda mode: remember_mode(store, mode)) if store is not None else None)
+    # A job given to another model in the console takes effect at once — under the mode in force.
+    models.changed = lambda role: switch.with_current(
+        lambda mode: _assign_models(mode, models.model_for, analyst=analyst, verifier=verifier,
+                                    skeptic=skeptic, only=role))
     threading.Thread(target=_warm, args=(engine, analyst, verifier, notifier), daemon=True).start()
     if actuator is not None:
         threading.Thread(target=_enforce, args=(engine, actuator), daemon=True).start()
@@ -346,6 +356,9 @@ def _watch(args: argparse.Namespace) -> None:
     print(f"notifications → {notifier.targets}")
     summary = next(choice.summary for choice in switch.choices() if choice.mode is switch.current)
     print(f"mode: {switch.current.value.upper()} — {summary} (switch it in the console)")
+    print(f"models: {models.summary()} (reassign them on the console's Models page)")
+    for problem in unusable:
+        print(f"models: {problem}")
     if actuator is not None:
         print("enforcement: a cleared SLOW is sent to the edge as an expiring directive; "
               "the console shows whether an edge is carrying it out")
@@ -355,7 +368,7 @@ def _watch(args: argparse.Namespace) -> None:
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
               llm=llm, verifier=verifier, approvals=approvals, actuator=actuator, closures=closures,
-              switch=switch, notifier=notifier, holes=hole_watch)
+              switch=switch, notifier=notifier, holes=hole_watch, models=models)
     except KeyboardInterrupt:
         pass
     finally:
@@ -504,25 +517,49 @@ def _closures(args: argparse.Namespace) -> None:
         store.close()
 
 
+def _remembered_models(store) -> dict[str, str]:
+    if store is None:
+        return {}
+    try:
+        return remembered_assignments(store)
+    except sqlite3.Error:
+        return {}
+
+
+def _assign_models(mode: OperatingMode, model_for, *, analyst, verifier, skeptic=None,
+                   only: str | None = None) -> None:
+    """Hand each job its model — or, in the deterministic mode, none. `only`:
+    just the job that changed, so the others keep what they have already written."""
+    thinking = mode is not OperatingMode.DETERMINISTIC
+
+    def pick(role: str):
+        return model_for(role) if thinking else None
+    if only in (None, "analyst"):
+        analyst.use(pick("analyst"))
+    if only in (None, "verifier"):
+        verifier.use(pick("verifier"))
+    if skeptic is not None and only in (None, "second_look", "fix"):
+        # The second look at a finding, and the fix written for it.
+        skeptic.use(pick("second_look"), pick("fix"))
+
+
 def _apply_mode(mode: OperatingMode, *, approvals, responder, analyst, verifier, llm, verifier_llm,
-                closures, skeptic=None) -> None:
+                closures, skeptic=None, models=None) -> None:
     """One switch, set everywhere at once (see mirage.mode):
 
       deterministic  the rule decides and acts; no model is called; no agent closes a path
       advisor        the rule proposes with the model's advice beside it; the operator approves
       autonomous     the model's call drives the response and an agent may close a path
     """
-    thinking = mode is not OperatingMode.DETERMINISTIC
     approvals.set_mode(ApprovalMode.SUPERVISED if mode is OperatingMode.ADVISOR else ApprovalMode.AUTO)
     responder.autonomy = Autonomy.AUTONOMOUS if mode is OperatingMode.AUTONOMOUS else Autonomy.ADVISE
-    analyst.use(llm if thinking else None)
-    verifier.use(verifier_llm if thinking else None)
+    # Without a registry (a caller that has only the two backends): the verifier's
+    # model takes both second opinions, the main one everything else.
+    fixed = {"analyst": llm, "verifier": verifier_llm, "second_look": verifier_llm, "fix": llm}
+    _assign_models(mode, models.model_for if models is not None else fixed.get,
+                   analyst=analyst, verifier=verifier, skeptic=skeptic)
     if closures is not None:
         closures.agent_may_act = mode is OperatingMode.AUTONOMOUS
-    if skeptic is not None:
-        # The second look at a finding: the verifier's model reviews it, the analyst's
-        # writes the fix — and in the deterministic mode neither is asked.
-        skeptic.use(verifier_llm if thinking else None, llm if thinking else None)
 
 
 def _remembered_mode(store) -> OperatingMode | None:

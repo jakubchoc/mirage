@@ -30,6 +30,7 @@ from .incident import Incident
 from .response import Stance
 from .tripwire import Touch
 from .skeptic import Review
+from .models import View as ModelsView
 
 if TYPE_CHECKING:
     from .actuator import Outcome
@@ -43,7 +44,7 @@ _COLUMNS = 9
 _NAV = (
     ("Defense", (("Detections", "shield-alert", "/"), ("Vulnerabilities", "shield-x", "/vulnerabilities"),
                  ("App model", "globe", None))),
-    ("System", (("Models", "brain", None), ("Settings", "settings-2", None))),
+    ("System", (("Models", "brain", "/models"), ("Settings", "settings-2", None))),
 )
 
 # Lucide icon inner paths (viewBox 0 0 24 24, stroke) — the same icons ARTEX
@@ -226,6 +227,89 @@ def render_vulnerabilities(findings: list[Finding], csrf_token: str = "",
         toolbar=f'<span class="count"><b>{len(live)}</b> open matter(s)</span>',
         body=(f'<div class="wrap">{_posture_bar(posture, csrf_token, switchable=False)}'
               f'{_stats(findings)}{cards}</div>'))
+
+
+_BACK_MODELS = '<input type="hidden" name="back" value="/models">'
+
+
+def render_models(view: ModelsView, csrf_token: str = "", asking: bool = True,
+                  posture: Posture | None = None, refresh_seconds: int = 0) -> str:
+    """Which model does which job. The page chooses among the models the
+    environment defines — it has no field for an address or a key, and is never
+    given a key to show (mirage.models)."""
+    token = f'<input type="hidden" name="csrf" value="{html.escape(csrf_token, quote=True)}">'
+    if view.models:
+        body = _jobs_panel(view, token, asking) + _models_panel(view, token)
+    else:
+        body = ('<div class="vuln-empty">No model is configured, so MIRAGE runs on its rules alone. Define one '
+                'in the environment of <code>watch</code> — <code>MIRAGE_LLM_BASE</code> and '
+                '<code>MIRAGE_LLM_MODEL</code> — and it appears here.</div>')
+    ignored = "".join(
+        f'<div class="clos"><span class="badge pending">Ignored</span>'
+        f'<span class="clos-txt">{html.escape(problem)}</span></div>' for problem in view.problems)
+    if ignored:
+        body += (f'<div class="closures"><div class="clos-head">{_icon("shield-alert")}Set, but not usable</div>'
+                 f'{ignored}</div>')
+    body += ('<div class="vuln-note">A model is defined in the environment of the <code>watch</code> process — '
+             '<code>MIRAGE_LLM_*</code>, <code>MIRAGE_VERIFIER_*</code>, and <code>MIRAGE_MODEL_&lt;NAME&gt;_BASE</code> / '
+             '<code>_MODEL</code> / <code>_KEY</code> for any further one — and read when it starts. This page only '
+             'chooses among them: it cannot add a model, change an address, or show a key. <b>Test</b> sends the '
+             'model one short question. The edge and <code>trap</code> are separate processes and read '
+             '<code>MIRAGE_LLM_*</code> themselves.</div>')
+    refresh = f'<meta http-equiv="refresh" content="{refresh_seconds}">' if refresh_seconds else ""
+    return _PAGE.format(
+        refresh=refresh, nav=_nav("Models", True), title="Models",
+        tagline="Which model does which job — you choose among the models your configuration defines.",
+        toolbar=f'<span class="count"><b>{len(view.models)}</b> model(s) defined</span>',
+        body=f'<div class="wrap">{_posture_bar(posture, csrf_token, switchable=False)}{body}</div>')
+
+
+def _jobs_panel(view: ModelsView, token: str, asking: bool) -> str:
+    rows = []
+    for role in view.roles:
+        buttons = "".join(f'<button name="model" value="{html.escape(other, quote=True)}">'
+                          f'Use {html.escape(other)}</button>' for other in role.others)
+        note = f'<span class="clos-effect">{html.escape(role.note)}</span>' if role.note else ""
+        rows.append(
+            f'<form class="clos" method="post" action="/models/assign" data-job="{html.escape(role.key, quote=True)}">'
+            f'{token}{_BACK_MODELS}<input type="hidden" name="role" value="{html.escape(role.key, quote=True)}">'
+            f'<span class="clos-txt"><b>{html.escape(role.label)}</b> '
+            f'<span class="badge {"ok" if asking else "neutral"}">{html.escape(role.assigned or "")}</span> '
+            f'<code>{html.escape(role.model_id)}</code>'
+            f'<span class="clos-effect">{html.escape(role.what)}</span>{note}</span>{buttons}</form>')
+    idle = "" if asking else (
+        '<div class="clos"><span class="badge neutral">Not asked now</span><span class="clos-txt">The Deterministic '
+        'mode asks no model. What you choose here takes effect when you switch to Advisor or Autonomous.'
+        '</span></div>')
+    return (f'<div class="closures"><div class="clos-head">{_icon("list-checks")}Who does what</div>'
+            f'{idle}{"".join(rows)}</div>')
+
+
+def _models_panel(view: ModelsView, token: str) -> str:
+    rows = []
+    for model in view.models:
+        if model.testing:
+            state = '<span class="badge pending">Testing…</span>'
+        elif model.check is None:
+            state = '<span class="badge neutral">Not tested</span>'
+        elif model.check.ok:
+            state = (f'<span class="badge ok">Answered</span> a test in {_took(model.check.seconds * 1000)} '
+                     f'at {_clock(model.check.at)} UTC')
+        else:
+            state = (f'<span class="badge pending">No answer</span> to a test at {_clock(model.check.at)} UTC, '
+                     f'after {model.check.seconds:.1f} s')
+        name = html.escape(model.name, quote=True)
+        rows.append(
+            f'<form class="clos" method="post" action="/models/test" data-model="{name}">{token}{_BACK_MODELS}'
+            f'<input type="hidden" name="model" value="{name}">'
+            f'<span class="clos-txt"><b>{name}</b> <code>{html.escape(model.model_id)}</code> at '
+            f'<code>{html.escape(model.where)}</code> · {"key set" if model.has_key else "no key"} · defined by '
+            f'<code>{html.escape(model.source)}</code>'
+            f'<span class="clos-effect">Does: {html.escape(", ".join(model.jobs) or "nothing at the moment")}</span>'
+            f'<span class="clos-effect">{state}</span></span>'
+            f'<button{" disabled" if model.testing else ""}>Test</button></form>')
+    return (f'<div class="closures"><div class="clos-head">{_icon("brain")}Defined models ({len(view.models)})</div>'
+            f'{"".join(rows)}</div>')
 
 
 def _stats(findings: list[Finding]) -> str:

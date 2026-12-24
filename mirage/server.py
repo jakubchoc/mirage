@@ -39,9 +39,10 @@ from .campaign import context_by_actor
 from . import detector, knowledge
 from .answers import describe
 from .closures import EVERYONE, Closure, ClosureRefused, Closures
-from .dashboard import ClosedPath, Finding, Posture, Probe, render, render_vulnerabilities
+from .dashboard import ClosedPath, Finding, Posture, Probe, render, render_models, render_vulnerabilities
 from .directives import CLIENT_BLOCK_KINDS, MARK_BLOCKED, Kind, normalize_client, split_client_target
-from .mode import ModeSwitch, ModeUnavailable, parse as parse_mode
+from .mode import ModeSwitch, ModeUnavailable, OperatingMode, parse as parse_mode
+from .models import Assignments, UnknownChoice, label_of
 from .notify import Notifier
 from .engine import Engine
 from .llm import Llm
@@ -63,7 +64,10 @@ _ACCEPT_ROUTE = "/closures/accept"
 _DISMISS_ROUTE = "/closures/dismiss"
 _MODE_ROUTE = "/mode"
 _VULNERABILITIES_ROUTE = "/vulnerabilities"
-_PAGES = ("/", _VULNERABILITIES_ROUTE)
+_MODELS_ROUTE = "/models"
+_ASSIGN_ROUTE = "/models/assign"
+_TEST_ROUTE = "/models/test"
+_PAGES = ("/", _VULNERABILITIES_ROUTE, _MODELS_ROUTE)
 _MAX_EARLIER = 10
 _MAX_SAMPLES = 3
 
@@ -92,12 +96,18 @@ def serve(engine: Engine, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
           actuator: Actuator | None = None,
           closures: Closures | None = None,
           switch: ModeSwitch | None = None,
-          notifier: Notifier | None = None, holes=None) -> None:
-    if app is not None and llm is not None:
-        threading.Thread(target=_warm_decoys, args=(engine, app, llm), daemon=True).start()
+          notifier: Notifier | None = None, holes=None, models: Assignments | None = None) -> None:
+    if app is not None and (llm is not None or (models is not None and models.available)):
+        # The decoy text is a job like the others: the model assigned to it writes it.
+        # In the deterministic mode no model is asked, for this either.
+        def pick():
+            if switch is not None and switch.current is OperatingMode.DETERMINISTIC:
+                return None
+            return models.model_for("decoy") if models is not None else llm
+        threading.Thread(target=_warm_decoys, args=(engine, app, pick), daemon=True).start()
     handler = _make_handler(engine, analyst, app, verifier, approvals, actuator,
                             hosts=allowed_hosts(host), closures=closures, switch=switch,
-                            notifier=notifier, holes=holes)
+                            notifier=notifier, holes=holes, models=models)
     ThreadingHTTPServer((host, port), handler).serve_forever()
 
 
@@ -126,11 +136,13 @@ def _host_name(header: str) -> str:
     return host.rsplit(":", 1)[0] if ":" in host else host
 
 
-def _warm_decoys(engine: Engine, app: AppModel, llm: Llm, interval: float = 5.0) -> None:
+def _warm_decoys(engine: Engine, app: AppModel, pick, interval: float = 5.0) -> None:
     """Generate the LLM decoy body out-of-band and cache it by token, so the
-    preview can show the real served body without the LLM ever touching a render."""
+    preview can show the real served body without the LLM ever touching a render.
+    `pick` returns the model that writes decoys now (the operator may reassign it)."""
     while True:
-        for incident in engine.incidents():
+        llm = pick()
+        for incident in engine.incidents() if llm is not None else ():
             decoy = incident.response.decoy if incident.response is not None else None
             if decoy is not None and decoy.token not in _DECOY_CACHE:
                 _DECOY_CACHE[decoy.token] = body_for(app, decoy, llm)
@@ -159,7 +171,9 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                   token: str | None = None,
                   closures: Closures | None = None,
                   switch: ModeSwitch | None = None,
-                  notifier: Notifier | None = None, holes=None) -> type[BaseHTTPRequestHandler]:
+                  notifier: Notifier | None = None, holes=None,
+                  models: Assignments | None = None) -> type[BaseHTTPRequestHandler]:
+    models = models if models is not None else Assignments()    # a console with no model: the page says so
     hosts = allowed_hosts(DEFAULT_HOST) if hosts is None else hosts
     token = token or secrets.token_urlsafe(32)   # one per process; stable across page refreshes
 
@@ -173,6 +187,8 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                 self._console()
             elif path == _VULNERABILITIES_ROUTE:
                 self._vulnerabilities()
+            elif path == _MODELS_ROUTE:
+                self._models()
             elif path.startswith(_EVIDENCE_ROUTE) and path.endswith(".json"):
                 self._download(unquote(path[len(_EVIDENCE_ROUTE):-len(".json")]))
             else:
@@ -197,6 +213,10 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                     return
             elif switch is not None and path == _MODE_ROUTE:
                 self._switch_mode(form.get("mode", [""])[0])
+            elif path == _ASSIGN_ROUTE:
+                self._assign_model(form.get("role", [""])[0], form.get("model", [""])[0])
+            elif path == _TEST_ROUTE:
+                models.test(form.get("model", [""])[0])     # a name that is not defined starts nothing
             else:
                 self.send_error(404)
                 return
@@ -235,6 +255,18 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
             if changed and notifier is not None:
                 notifier.tell(f"MODE is now {mode.value.upper()} — switched in the console.",
                               "mode_changed", mode=mode.value)
+
+        def _assign_model(self, role: str, name: str) -> None:
+            """The operator gives a job to another model — one of those the
+            environment defines, by name. Nothing else can be said here: no
+            address, no key, no model that is not already configured."""
+            try:
+                changed = models.assign(role, name)
+            except UnknownChoice:
+                return
+            if changed and notifier is not None:
+                notifier.tell(f"MODEL for “{label_of(role)}” is now {name} — changed in the console.",
+                              "model_assigned", role=role, model=name)
 
         def _addressed_to_us(self) -> bool:
             return _host_name(self.headers.get("Host", "")) in hosts
@@ -281,6 +313,13 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                           csrf_token=token, posture=_posture(approvals, actuator, closures, switch),
                           closed=_closed_paths(closures, incidents),
                           proposals=_proposals(closures), looks=_looks(holes)).encode("utf-8")
+            self._send(body, "text/html; charset=utf-8")
+
+        def _models(self) -> None:
+            asking = switch is None or switch.current is not OperatingMode.DETERMINISTIC
+            body = render_models(models.view(), csrf_token=token, asking=asking,
+                                 posture=_posture(approvals, actuator, closures, switch),
+                                 refresh_seconds=REFRESH_SECONDS).encode("utf-8")
             self._send(body, "text/html; charset=utf-8")
 
         def _vulnerabilities(self) -> None:

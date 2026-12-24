@@ -4,7 +4,7 @@
 [![License: AGPL-3.0](https://img.shields.io/github/license/jakubchoc/mirage?color=2f6f4f)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-2f6f4f?logo=python&logoColor=white)](#run-it)
 [![Dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-2f6f4f)](#run-it)
-[![Tests](https://img.shields.io/badge/tests-765%20passing-2f6f4f)](tests)
+[![Tests](https://img.shields.io/badge/tests-798%20passing-2f6f4f)](tests)
 
 [Try it](#try-it-in-30-seconds) · [Screenshots](#screenshots) · [Run it](#run-it) · [Deploy](DEPLOY.md) · [Concept](CONCEPT.md) · [Contributing](CONTRIBUTING.md) · [License](#license)
 
@@ -612,6 +612,45 @@ model when being free and offline outweighs its overconfidence. Run the benchmar
 on your own backend: `python benchmarks/run_brain.py <label>` (add `--borderline`
 for the hard cases), then `python benchmarks/compare.py`.
 
+### One model per job — defined in the environment, assigned in the console
+"By role" is a setting, not only advice. `watch` asks a model for five jobs, and
+each can go to a different model:
+
+| job | what it does | until you say otherwise |
+| --- | --- | --- |
+| Analyst | the assessment of each flagged actor; in Autonomous its call drives the response | `main` |
+| False-positive check | argues the innocent case for each flag | `verifier` |
+| Second look at a hole | tries to explain a finding away before a path is closed on it | `verifier` |
+| Fix writer | the suggested fix on the Vulnerabilities page | `main` |
+| Decoy text | the decoy content previewed on an actor's card | `main` |
+
+**Defining a model is configuration.** A model is an address, a model id and
+perhaps a key, read from the environment of `watch` when it starts:
+
+```bash
+export MIRAGE_LLM_BASE=http://localhost:1234/v1   MIRAGE_LLM_MODEL=qwen3-8b        # the model "main"
+export MIRAGE_VERIFIER_BASE=https://api.example/v1 MIRAGE_VERIFIER_MODEL=big-model  # the model "verifier"
+export MIRAGE_VERIFIER_KEY=...
+export MIRAGE_MODEL_FAST_BASE=http://localhost:11434/v1 MIRAGE_MODEL_FAST_MODEL=tiny # any further model: "fast"
+```
+
+**Assigning one is yours, on the console's Models page.** It lists the defined
+models (name, model id, host, whether a key is set, which jobs each does) and
+each job with a button per other model. A change takes effect at once, is
+announced as an alert, and is remembered across restarts. **Test** sends a model
+one short question and shows whether it answered.
+
+The page has no field for an address or a key, and is never given a key to show —
+only the host of an address, not its path. So a request to the console, however
+it was made, can at most pick another model *you* configured; it cannot point
+MIRAGE at someone else's server, and there is no key on the page to steal. What
+is remembered is a name, looked up in the environment again at the next start; a
+name that is no longer defined is not used, and the page says so. A second
+opinion given by the same model as the analyst is pointed out — it is worth more
+from a different one. In the Deterministic mode no model is asked for any job,
+whatever is assigned. The edge and `trap` are separate processes and read
+`MIRAGE_LLM_*` themselves.
+
 The log is JSONL, one request per line (`{"ts", "path", "status", …}`) — the
 shape [`experiments/layer0/target.py`](experiments/layer0/target.py) writes.
 
@@ -654,6 +693,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   holes.py              reads those answers for a hole an attacker found and asks to close the path — to him, never for everyone by itself
   skeptic.py            the second look: tries to explain a finding away (a rule, then a second model that can only take away), and has a model write the fix
   mode.py               the one switch: deterministic | advisor | autonomous, and what each sets
+  models.py             which model does which job: defined by the environment, assigned in the console — by name only
   paths.py              read a request path every way a router might, so a closed path has no second spelling
   actuator.py           turn a cleared SLOW into a hold on the attacker's address, and say what was enforced
   incident.py           bind one actor's detection + response + decoy touches

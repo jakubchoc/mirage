@@ -68,6 +68,13 @@ services:
       MIRAGE_VERIFIER_BASE: "${MIRAGE_VERIFIER_BASE:-}"
       MIRAGE_VERIFIER_MODEL: "${MIRAGE_VERIFIER_MODEL:-}"
       MIRAGE_VERIFIER_KEY: "${MIRAGE_VERIFIER_KEY:-}"
+      # A further model for the console's Models page, named "fast" (see
+      # .env.example). Compose passes only the names listed here: copy these
+      # lines under another name for each further model you define.
+      MIRAGE_MODEL_FAST_BASE: "${MIRAGE_MODEL_FAST_BASE:-}"
+      MIRAGE_MODEL_FAST_MODEL: "${MIRAGE_MODEL_FAST_MODEL:-}"
+      MIRAGE_MODEL_FAST_KEY: "${MIRAGE_MODEL_FAST_KEY:-}"
+      MIRAGE_MODEL_FAST_MAX_TOKENS: "${MIRAGE_MODEL_FAST_MAX_TOKENS:-}"
       MIRAGE_NOTIFY_WEBHOOK: "${MIRAGE_NOTIFY_WEBHOOK:-}"
       MIRAGE_MODE: "${MIRAGE_MODE:-}"
       MIRAGE_AGENT_CLOSES: "${MIRAGE_AGENT_CLOSES:-}"

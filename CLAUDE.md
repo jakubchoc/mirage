@@ -104,7 +104,14 @@ rule slows by itself), `advisor` (model advises; slow/decoy/close wait for the
 operator's button), `autonomous` (model drives, an agent may close; needs a
 model). A fresh `watch` starts in Advisor when a model is configured and
 Deterministic otherwise; `MIRAGE_AUTONOMY`/`MIRAGE_APPROVAL` are legacy inputs to
-that choice. The console's `/vulnerabilities` page lists closed, proposed and
+that choice. `models.py` is which model does which job: models are DEFINED only
+by the environment of `watch` (`MIRAGE_LLM_*` = "main", `MIRAGE_VERIFIER_*` =
+"verifier", `MIRAGE_MODEL_<NAME>_BASE/_MODEL/_KEY` = more) and ASSIGNED on the
+console's `/models` page to five jobs (analyst, verifier, second_look, fix,
+decoy) by name — the console takes no address and no key and shows only an
+address's host; an assignment is announced, remembered in `directives.db` as a
+name, and applied at once via `_assign_models` (only the changed job is reset).
+In the deterministic mode `watch` asks no model for any job. The console's `/vulnerabilities` page lists closed, proposed and
 earlier paths with how each was found and a rule-based fix
 (`knowledge.remediation_for`). Where MIRAGE sits (Cloudflare → nginx → edge →
 app), the modes and the reversibility promises are in `docs/architecture.md`.

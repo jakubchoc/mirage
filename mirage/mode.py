@@ -117,6 +117,12 @@ class ModeSwitch:
                 pass   # the switch still holds for this run; it is just not remembered
         return True
 
+    def with_current(self, act: Callable[[OperatingMode], None]) -> None:
+        """Run `act` with the current mode, holding a switch off meanwhile — for
+        something the mode governs that another hand changed (a model reassigned)."""
+        with self._lock:
+            act(self._current)
+
     def _allowed(self, mode: OperatingMode) -> bool:
         return mode is not OperatingMode.AUTONOMOUS or self._model_available
 

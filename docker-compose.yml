@@ -53,6 +53,10 @@ services:
     command:
       - watch
       - /data/requests.jsonl
+      # Group sessions by client address: slowing an attacker and closing a path
+      # only to him both act on an address, so they need one session per address.
+      - --group-by
+      - ip
       - --host
       - "0.0.0.0"
       - --port

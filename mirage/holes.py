@@ -52,9 +52,12 @@ decide who is an attacker, only what an attacker got.
 """
 from __future__ import annotations
 
+import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from urllib.parse import parse_qsl, unquote_plus
 
 from .answers import SIGNS, Answer
 from .attribution import addresses_of, nameable
@@ -64,6 +67,7 @@ from .directives import HOLD_MARKS
 from .fingerprint import Request
 from .incident import Incident
 from .paths import canonical
+from .skeptic import Case, Review, Skeptic, Tally
 
 # sign -> the weakness it shows when a request carrying an attack gets it
 # (named as the detector names payload classes, so the fix and the CWE follow).
@@ -94,6 +98,13 @@ LARGER_TIMES = 4
 LARGER_BYTES = 512
 USUAL_ANSWERS = 3
 
+# Input a visitor does not send: quoting, shell and markup characters, traversal,
+# SQL comments. A request without any of it "looks like any visitor's".
+_SPECIAL = re.compile(r"""['"`<>;|$(){}\\\x00-\x1f]|\.\.[/\\]|--|/\*""")
+_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+_ROUTE = re.compile(r"/[A-Za-z0-9_./-]{0,79}")
+_WHOLE_INPUT_IN_PATH = ("", "GET", "HEAD")
+
 BY = "MIRAGE, from the app's answers"
 FRESH_SECONDS = 600.0      # a finding older than this is reported, not acted on
 MAX_WAITING = 8            # proposals of ours left undecided at once
@@ -111,6 +122,7 @@ class Hole:
     last_seen: float
     actors: tuple[str, ...]        # the flagged sessions that found it
     addresses: tuple[str, ...]     # the attacker's addresses a closure may name; may be empty
+    case: Case | None = None       # the same finding as numbers, for the second look (mirage.skeptic)
 
     @property
     def reason(self) -> str:
@@ -139,7 +151,7 @@ def find(incidents: list[Incident]) -> list[Hole]:
     """The holes the attackers in view have found, confirmed ones first, most
     recent first. Pure: it reads the incidents and decides nothing."""
     shots: dict[str, list[_Shot]] = {}
-    usual: dict[str, list[tuple[int, Answer]]] = {}
+    usual: dict[str, list[Request]] = {}
     flagged_from: dict[str, list[Incident]] = {}       # address -> the flagged sessions seen from it
     for incident in incidents:
         if incident.detection.verdict.is_attacker:
@@ -163,7 +175,7 @@ def find(incidents: list[Incident]) -> list[Hole]:
                 shots.setdefault(path, []).append(
                     _Shot(incident, request, request.answer, frozenset(payload_classes([request]))))
             elif not held and request.src not in flagged_from:
-                usual.setdefault(path, []).append((request.status, request.answer))
+                usual.setdefault(path, []).append(request)
     holes = [hole for path, fired in shots.items()
              if (hole := _judge(path, fired, usual.get(path, []), incidents, flagged_from)) is not None]
     holes.sort(key=lambda hole: (not hole.confirmed, -hole.last_seen, hole.path))
@@ -178,10 +190,10 @@ def _route(path: str) -> str | None:
         return None
 
 
-def _judge(path: str, fired: list[_Shot], usual: list[tuple[int, Answer]],
+def _judge(path: str, fired: list[_Shot], usual: list[Request],
            incidents: list[Incident], flagged_from: dict[str, list[Incident]]) -> Hole | None:
-    seen_by_visitors = {sign for _, answer in usual for sign in answer.signs}
-    sizes = [answer.size for status, answer in usual if 200 <= status < 300]
+    seen_by_visitors = {sign for request in usual for sign in request.answer.signs}
+    sizes = [request.answer.size for request in usual if 200 <= request.status < 300]
     ceiling = max(sizes) if len(sizes) >= USUAL_ANSWERS else None
 
     clean: list[_Shot] = []        # a proof sign nothing casts doubt on
@@ -240,11 +252,66 @@ def _judge(path: str, fired: list[_Shot], usual: list[tuple[int, Answer]],
                             [flagged for source in incident.detection.sources
                              for flagged in flagged_from.get(source, [])])}
     named = nameable(behind.values(), incidents)
+    rests_on = set(tells) & SIGNS.keys()
+    sorts: dict[str, list[tuple[int, Answer]]] = {"probing": [], "ordinary": [], "unseen": []}
+    for shot in fired:
+        sorts[_input(shot)].append((shot.request.status, shot.answer))
+    case = Case(
+        path, kind, confirmed, tells, tuple(sign for sign in SIGNS if sign in found),
+        _tally(sorts["probing"], rests_on), _tally(sorts["ordinary"], rests_on), _tally(sorts["unseen"], rests_on),
+        _tally([(request.status, request.answer) for request in usual], rests_on),
+        path if usual and _ROUTE.fullmatch(path) else "", _parameters(telling, usual))
     return Hole(
         path, kind, confirmed, tells, tuple(doubts), len(telling),
         min(shot.request.timestamp for shot in telling), max(shot.request.timestamp for shot in telling),
         tuple(sorted({incident.detection.actor for incident in sessions})),
-        addresses_of(named, incidents) if named else ())
+        addresses_of(named, incidents) if named else (), case)
+
+
+def _decoded(text: str) -> str:
+    current = text
+    for _ in range(3):
+        decoded = unquote_plus(current)
+        if decoded == current:
+            break
+        current = decoded
+    return current
+
+
+def _input(shot: _Shot) -> str:
+    """Did this request carry special input, look like any visitor's, or keep
+    its input where the log cannot see it (a body)?"""
+    if shot.classes or _SPECIAL.search(_decoded(shot.request.path)):
+        return "probing"
+    return "ordinary" if shot.request.method in _WHOLE_INPUT_IN_PATH else "unseen"
+
+
+def _tally(pairs: list[tuple[int, Answer]], rests_on: set[str]) -> Tally:
+    if not pairs:
+        return Tally()
+    counts: dict[int, int] = {}
+    for status, _ in pairs:
+        counts[status] = counts.get(status, 0) + 1
+    return Tally(len(pairs), sum(1 for _, answer in pairs if rests_on & set(answer.signs)),
+                 sum(1 for _, answer in pairs if rests_on & set(answer.echoed)),
+                 tuple(sorted(counts.items(), key=lambda item: (-item[1], item[0]))),
+                 min(answer.size for _, answer in pairs), max(answer.size for _, answer in pairs))
+
+
+def _given(path: str) -> dict[str, str]:
+    return {name: _decoded(value) for name, value in parse_qsl(path.partition("?")[2], keep_blank_values=True)}
+
+
+def _parameters(telling: list[_Shot], usual: list[Request]) -> tuple[str, ...]:
+    """The parameters he filled with special input — named only when visitors'
+    own requests use them here too, so the name cannot be text he invented."""
+    known = {name for request in usual for name in _given(request.path)}
+    filled: set[str] = set()
+    for shot in telling:
+        given = _given(shot.request.path)
+        special = {name for name, value in given.items() if _SPECIAL.search(value)}
+        filled |= special or (set(given) if shot.classes else set())
+    return tuple(sorted(name for name in filled if name in known and _NAME.fullmatch(name)))[:6]
 
 
 def _kind_for(tells: tuple[str, ...], telling: list[_Shot]) -> str:
@@ -263,6 +330,13 @@ def _commonest(telling: list[_Shot]) -> str:
     return min(counts, key=lambda name: (-counts[name], name)) if counts else ""
 
 
+def _reason(hole: Hole, review: Review) -> str:
+    """The finding in one line, with how the second look went once it is in."""
+    if not hole.confirmed or review.pending:
+        return hole.reason
+    return f"{hole.reason} — second look {'agrees' if review.upheld else 'doubts it'}"
+
+
 class HoleWatch:
     """Turns findings into requests to close a path — the only thing in MIRAGE
     that asks on its own. It goes through `Closures.request`, so the operating
@@ -271,13 +345,27 @@ class HoleWatch:
     this module. Call `poll` from one background loop."""
 
     def __init__(self, closures: Closures, tell: Callable[..., None] | None = None, *,
-                 minutes: float = DEFAULT_MINUTES, clock: Callable[[], float] = time.time):
+                 minutes: float = DEFAULT_MINUTES, clock: Callable[[], float] = time.time,
+                 skeptic: Skeptic | None = None):
         self._closures = closures
         self._tell = tell
         self._minutes = minutes
         self._clock = clock
-        self._asked: dict[str, Hole] = {}
+        self._skeptic = skeptic or Skeptic()       # with no model: the rule's second look alone
+        self._asked: dict[str, tuple[Hole, bool]] = {}
         self._said: set[str] = set()
+        self._seen: dict[str, tuple[Hole, Review]] = {}
+        self._lock = threading.Lock()
+
+    def pending(self) -> bool:
+        """Is a second look still out? Then it is worth looking again soon."""
+        with self._lock:
+            return any(review.pending for _, review in self._seen.values())
+
+    def reviews(self) -> dict[str, Review]:
+        """The second look at each finding in view, by path — for the console."""
+        with self._lock:
+            return {path: review for path, (_, review) in self._seen.items()}
 
     def poll(self, incidents: list[Incident]) -> list[tuple[Hole, Outcome]]:
         """Ask about every finding that has something new to it. Returns what was
@@ -285,6 +373,14 @@ class HoleWatch:
         holes = find(incidents)
         for path in self._asked.keys() - {hole.path for hole in holes}:
             del self._asked[path]              # out of view; if he comes back it is news again
+        seen: dict[str, tuple[Hole, Review]] = {}
+        try:
+            return self._ask_about(holes, seen)
+        finally:
+            with self._lock:
+                self._seen = seen
+
+    def _ask_about(self, holes: list[Hole], seen: dict[str, tuple[Hole, Review]]) -> list[tuple[Hole, Outcome]]:
         if not holes:
             return []
         active = self._closures.active()
@@ -293,39 +389,49 @@ class HoleWatch:
         asked: list[tuple[Hole, Outcome]] = []
         for hole in holes:
             before = self._asked.get(hole.path)
-            if before is not None and before.addresses and not hole.addresses:
+            if before is not None and before[0].addresses and not hole.addresses:
                 # He was named when this was first asked about; that naming stands even
                 # if his address has since begun to look shared.
-                hole = replace(hole, addresses=before.addresses)
-            if not self._news(hole):
+                hole = replace(hole, addresses=before[0].addresses)
+            review = self._skeptic.look(hole.case)
+            seen[hole.path] = (hole, review)
+            acts = (hole.confirmed and bool(hole.addresses)
+                    and self._clock() - hole.last_seen <= FRESH_SECONDS)
+            if acts and review.pending and self._closures.agent_may_act:
+                continue                       # about to act by itself: the second look comes first
+            # Certain only when the second look upholds it; a doubt makes it a question.
+            certain = acts and review.upheld and not review.pending
+            if not self._news(hole, certain):
                 continue
             if any(closure.covers(hole.path) and (not closure.addresses
                                                   or set(closure.addresses) & set(hole.addresses))
                    for closure in active):
-                self._asked[hole.path] = hole  # already closed, to everyone or to him
+                self._asked[hole.path] = (hole, certain)   # already closed, to everyone or to him
                 continue
-            certain = (hole.confirmed and bool(hole.addresses)
-                       and self._clock() - hole.last_seen <= FRESH_SECONDS)
             closes = certain and self._closures.agent_may_act
             if not closes and hole.path not in waiting and len(waiting) >= MAX_WAITING:
                 continue                       # the operator has enough to decide; ask again later
             try:
-                answer = self._closures.request(hole.path, reason=hole.reason, by=BY, minutes=self._minutes,
-                                                addresses=hole.addresses, certain=certain)
+                answer = self._closures.request(hole.path, reason=_reason(hole, review), by=BY,
+                                                minutes=self._minutes, addresses=hole.addresses,
+                                                certain=certain)
             except ValueError as error:        # the root, or a path no closure can name
                 self._cannot_close(hole, error)
-                self._asked[hole.path] = hole
+                self._asked[hole.path] = (hole, certain)
                 continue
-            self._asked[hole.path] = hole
+            self._asked[hole.path] = (hole, certain)
             if answer.outcome is Outcome.PROPOSED:
                 waiting.add(hole.path)
             asked.append((hole, answer.outcome))
         return asked
 
-    def _news(self, hole: Hole) -> bool:
-        before = self._asked.get(hole.path)
-        return (before is None or hole.last_seen > before.last_seen
+    def _news(self, hole: Hole, certain: bool) -> bool:
+        if hole.path not in self._asked:
+            return True
+        before, was_certain = self._asked[hole.path]
+        return (hole.last_seen > before.last_seen
                 or (hole.confirmed and not before.confirmed)
+                or (certain and not was_certain)        # the second look came in, and it holds
                 or bool(set(hole.addresses) - set(before.addresses)))
 
     def _cannot_close(self, hole: Hole, error: ValueError) -> None:

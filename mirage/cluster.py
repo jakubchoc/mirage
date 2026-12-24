@@ -119,7 +119,8 @@ def merge_segments(segments: list[list[Request]], radius: float = MERGE_RADIUS) 
 def _ordered_requests(records: list[dict]) -> list[Request]:
     ordered = sorted((record for record in records if "ts" in record), key=lambda record: record["ts"])
     return [Request(record["path"], record.get("status", 200), record["ts"], record.get("src", ""),
-                    record.get("_mirage_event_id"), mark_of(record), answer_of(record))
+                    record.get("_mirage_event_id"), mark_of(record), answer_of(record),
+                    str(record.get("method") or "")[:16].upper())
             for record in ordered]
 
 

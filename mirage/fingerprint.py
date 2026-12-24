@@ -82,6 +82,9 @@ class Request:
     # taken, names of tell-tale patterns. No feature reads it — the fingerprint
     # describes how a client behaves, not how the app copes.
     answer: Answer | None = field(default=None, compare=False, repr=False)
+    # The HTTP method, when the log says. No feature reads it; it tells whether a
+    # request's whole input is in its path (GET) or partly in a body the log does not show.
+    method: str = field(default="", compare=False, repr=False)
 
 
 def extract_features(requests: list[Request]) -> Vector:

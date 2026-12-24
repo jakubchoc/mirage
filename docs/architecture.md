@@ -190,12 +190,13 @@ already proposed**, named by the proposal's id — never a path typed into a for
 So a forged or tricked request to the console cannot choose what gets closed.
 
 > **What walks through the door today.** `mirage/holes.py` — a fixed rule that
-> reads the app's answers (see "When an attacker finds a hole") — and
+> reads the app's answers, checked by a second look that may include a second
+> model (see "When an attacker finds a hole") — and
 > `python -m mirage close <path> --propose`, which always proposes.
-> **Not built yet:** the per-attacker model agent that reasons about a finding,
-> and the second agent that tries to disprove it before anything is closed. Until
-> they exist, a closure made without you rests on a rule — which is why it is
-> kept to the attacker's own addresses and never reaches everyone.
+> **Not built yet:** the per-attacker model agent that reasons about a finding.
+> A closure made without you therefore rests on a rule a second reviewer failed
+> to explain away — which is why it is kept to the attacker's own addresses and
+> never reaches everyone.
 
 ## Closing a path only for the attacker
 
@@ -270,12 +271,54 @@ quiet stretch can neither hide a probe nor vouch for the page. Any of his
 requests counts, whatever it carried: the first probe that pays off is a lone
 quote, which no payload pattern calls an attack.
 
+**The second look** (`mirage/skeptic.py`). Before a finding is acted on,
+something tries to explain it away. `find()` hands each finding over as a
+`Case` — numbers only: his requests to the path sorted into *special input*
+(a payload class, or quoting, shell, markup or traversal characters), *ordinary*
+(a GET that looks like any visitor's) and *unseen* (a method with a body the log
+does not show), and visitors' requests, each with how many answers showed the
+sign, how many of those were echoes, the statuses and the sizes.
+
+| reviewer | when | what it can do |
+| --- | --- | --- |
+| the rule (`by_rule`) | always, every mode | uphold or not: the answer has to follow his input. His ordinary requests getting it too, visitors getting it, or every telling request carrying the text itself — not upheld |
+| a second model | a model is configured and the mode is Advisor or Autonomous; the verifier's backend (`MIRAGE_VERIFIER_*`), so it can differ from the analyst's | **only take away** — `upheld = rule and model`. It is told to argue the innocent case and answers `holds` or `doubt` with one sentence |
+
+Why it is built this way:
+
+- **A model cannot cause a closure.** What the rule does not uphold stays not
+  upheld. A model that is wrong, compromised or persuaded can at most turn a
+  closure into a question for the operator.
+- **A model that fails changes nothing.** No answer, a timeout, a reply that is
+  not one of the two words, a spent budget (40 calls an hour): the rule's check
+  stands and the console says which happened. Silence is never read as a doubt —
+  otherwise taking the model down would switch the defence off — and never as
+  agreement.
+- **The reviewer never reads the attacker's words.** Its prompt (`sheet()`) is
+  built from counts and from names in fixed lists. No path, parameter, payload,
+  address or user agent is in it, so the requests under review cannot instruct
+  the model that reviews them. A test pins the prompt to that.
+- **It never blocks the loop.** `Skeptic.look()` returns the rule's review at
+  once, marked *pending* while the model is out; one worker thread asks, each
+  finding once. In Autonomous mode `HoleWatch` does not act on a pending
+  review; after twenty seconds it stops waiting and the rule decides.
+- **Deterministic mode asks no model**, here as everywhere.
+
+The same worker then asks the main model to write the fix shown on the
+Vulnerabilities page. That prompt (`fix_sheet()`) does name the route and the
+parameters he filled — a fix without them is boilerplate — but only when
+visitors' own requests use the same route and parameter names, and only in a
+plain character set; otherwise it says "not given". The answer is stripped of
+control characters, cut to 900 characters, HTML-escaped, labelled with the
+model's name and "it has not seen your code", and read by nothing but the
+operator. Without it the rule-based text from `knowledge.remediation_for` stays.
+
 **What follows.** Everything goes through `Closures.request()`, so the mode, the
 operator's earlier word and the announcements apply as to any asker:
 
 | finding | what `HoleWatch` asks | Deterministic / Advisor | Autonomous |
 | --- | --- | --- | --- |
-| confirmed, seen in the last ten minutes, address nameable | close the path to him | proposal | closed to him, 15 minutes |
+| confirmed, upheld by the second look, seen in the last ten minutes, address nameable | close the path to him | proposal | closed to him, 15 minutes |
 | anything else | the same, marked `certain=False` | proposal | proposal |
 
 It asks once per finding and again only for something new — a later request, a
@@ -370,9 +413,15 @@ closed by hand before any attack shows a reason and no finder.
   command output. Blind injection, an authentication bypass, or stolen data that
   looks like an ordinary page leave no sign. The echo check covers input sent as
   is or percent-encoded, not input the app decodes some other way.
-- A finding is a fixed rule's reading of an answer, not an agent's verified
-  conclusion. An attacker who also browses normally from the same address is not
-  named, so his finding becomes a proposal rather than a closure.
+- The second look compares answers already in the log; it does not send a
+  request of its own to retest the hole. With no ordinary request from anyone to
+  compare against, it upholds the finding and says what is missing. An attacker
+  can make it doubt — by sending the same path an ordinary request that also
+  errors — and that costs him the closure's surprise, not the finding: it is
+  still proposed. Input in a request body is not in the log, so such requests are
+  counted as "input not visible".
+- An attacker who also browses normally from the same address is not named, so
+  his finding becomes a proposal rather than a closure.
 - The first seconds of an attack run at full speed: detection, then a hand-over
   of a couple of seconds.
 - Responses are read whole before they are sent on; WebSockets and other

@@ -58,7 +58,7 @@ path, by its id. A path the operator reopened or dismissed is not closed again b
 an agent for a day. Every closure, proposal and reopening is announced
 (`closures.Announcer`, reading the store, so no writer can skip it). What calls
 `request()` today is `holes.HoleWatch` (below) and `mirage close --propose`; no
-model agent does yet.
+per-attacker model agent does yet.
 A closure has two reaches: for everyone, or only for one attacker
 (`close --attacker <address>`, `block_client_path`/`block_client_subtree`
 directives, one per address, grouped by a tag) — every address of his is refused
@@ -87,7 +87,17 @@ it). `HoleWatch.poll` runs in `watch` every two seconds and asks through
 attacker in the autonomous mode and is a proposal otherwise; everything else is
 `certain=False`, a proposal in every mode. It never closes for everyone by
 itself. Ownership goes by address, not session (an attacker's calm stretches are
-his). The model agent and the second-agent verification are not built yet.
+his). `skeptic.py` is the second look every finding gets before it is acted on:
+`by_rule` (always) asks whether the answer follows his input — his ordinary
+requests or visitors getting it too means not upheld — and, when a model may
+speak (advisor/autonomous), the verifier's model (`MIRAGE_VERIFIER_*`) argues
+the innocent case. The model can only take away (`upheld = rule and model`); no
+answer leaves the rule's check standing; its prompt is counts and fixed names,
+never a path or payload. `Skeptic.look` never blocks (a worker thread; pending
+for at most 20 s, during which the autonomous mode does not act). The same step
+has the main model write the fix for the Vulnerabilities page (route/parameter
+names only when visitors use them too; labelled, escaped, decides nothing). The
+per-attacker model agent is not built yet.
 `mode.py` is the one switch (`MIRAGE_MODE`, and three buttons in the console,
 remembered in `directives.db`): `deterministic` (rules only, no model asked, the
 rule slows by itself), `advisor` (model advises; slow/decoy/close wait for the

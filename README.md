@@ -4,7 +4,7 @@
 [![License: AGPL-3.0](https://img.shields.io/github/license/jakubchoc/mirage?color=2f6f4f)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-2f6f4f?logo=python&logoColor=white)](#run-it)
 [![Dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-2f6f4f)](#run-it)
-[![Tests](https://img.shields.io/badge/tests-730%20passing-2f6f4f)](tests)
+[![Tests](https://img.shields.io/badge/tests-765%20passing-2f6f4f)](tests)
 
 [Try it](#try-it-in-30-seconds) · [Screenshots](#screenshots) · [Run it](#run-it) · [Deploy](DEPLOY.md) · [Concept](CONCEPT.md) · [Contributing](CONTRIBUTING.md) · [License](#license)
 
@@ -517,12 +517,45 @@ repeating it) or visitors get it too (the page may just be broken), a bare stack
 trace or debug page, or an attack payload answered with at least four times more
 than the path ever sends a visitor.
 
+**Then it gets a second look** (`mirage/skeptic.py`) — an attempt to explain the
+finding away, the same adversarial habit as the false-positive verifier and as
+ARTEX's retest. It asks one question the finder did not: *does the answer follow
+his input?* His requests with special input got it; did his ordinary-looking
+ones, or anyone else's? If they did, the page gives that answer to whoever asks —
+an exposed or broken page, not his input at work — and the finding does not hold.
+
+- **The rule** always looks, in every mode, with no model.
+- **A second agent** looks too when a model is configured and the mode lets
+  models speak (Advisor, Autonomous). It is the verifier's model
+  (`MIRAGE_VERIFIER_*`), so it can be a different model from the analyst's, and
+  it is told to argue the innocent case.
+- **The model can only take away.** A finding the rule does not uphold stays not
+  upheld whatever the model says, so a model that is wrong, or worked on, cannot
+  get a path closed. No answer, or nonsense, changes nothing: the rule's check
+  stands and the console says so.
+- **It never reads the attacker's words.** The reviewing model is given counts
+  and names from fixed lists — how many requests of which kind, statuses, sizes,
+  which signs — never a path, a parameter or a payload. The requests under review
+  cannot talk the reviewer out of the finding.
+
+A finding that does not survive is still shown and still proposed, with the
+reason; it is just never acted on without you. The same step asks the main model
+to **write the fix** for the Vulnerabilities page. That prompt names the route
+and the parameters only when visitors' own requests use them too; the text is
+labelled as a model's ("it has not seen your code"), escaped, and decides
+nothing. Without a model the rule-based fix stays.
+
 What MIRAGE then does — the loop runs every two seconds:
 
 | | Deterministic / Advisor | Autonomous |
 | --- | --- | --- |
-| confirmed, and his address can be named | a **proposal** in the console: *Close for the attacker* · *Close for everyone* · *Dismiss* | the path is **closed to him** (all his addresses, 15 minutes); you are alerted and *Reopen now* undoes it |
-| suspected, or nobody to name, or older than ten minutes | a proposal | a proposal |
+| confirmed, upheld by the second look, and his address can be named | a **proposal** in the console: *Close for the attacker* · *Close for everyone* · *Dismiss* | the path is **closed to him** (all his addresses, 15 minutes); you are alerted and *Reopen now* undoes it |
+| suspected, or doubted by the second look, or nobody to name, or older than ten minutes | a proposal | a proposal |
+
+In Autonomous mode it waits for the second agent before closing — at most twenty
+seconds; a model that does not answer by then is not waited for and the rule's
+check decides. In the other modes the proposal appears at once and the second
+look is added to it when it arrives.
 
 It never closes a path for everyone by itself, whatever `MIRAGE_AGENT_CLOSES`
 says. An attacker can provoke a sign — a search page that repeats its input will
@@ -539,8 +572,10 @@ Honest limits: it sees only holes that answer loudly — a blind injection, a
 login bypass, or stolen data that looks like a normal page leave no sign; it
 reads only attackers the detector already flagged; an attacker who also browses
 normally from the same address looks like a shared address, is not named, and so
-gets a proposal instead of a closure; the finding is a fixed rule's reading of
-the answer, not yet a second agent's verification; a hole on the front page can
+gets a proposal instead of a closure; the second look has only the edge's log to
+go on — it compares answers, it does not retest the hole itself, and with nobody's
+ordinary request to compare against it upholds the finding and says what is
+missing; input sent in a request body is not in the log; a hole on the front page can
 only be reported, since the root is never closed. Tested live on localhost with
 a demo shop, not yet against ARTEX.
 
@@ -617,6 +652,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   attribution.py        which addresses belong to one attacker, so a path closed to him follows him and reaches nobody else
   answers.py            what the edge keeps of the app's responses: size, time, names of tell-tale patterns — never a body
   holes.py              reads those answers for a hole an attacker found and asks to close the path — to him, never for everyone by itself
+  skeptic.py            the second look: tries to explain a finding away (a rule, then a second model that can only take away), and has a model write the fix
   mode.py               the one switch: deterministic | advisor | autonomous, and what each sets
   paths.py              read a request path every way a router might, so a closed path has no second spelling
   actuator.py           turn a cleared SLOW into a hold on the attacker's address, and say what was enforced

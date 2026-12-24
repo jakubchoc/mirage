@@ -61,6 +61,7 @@ from .approval import Mode as ApprovalMode
 from .answers import Answer
 from .attribution import follow
 from .holes import HoleWatch, find as find_holes
+from .skeptic import Skeptic
 from .closures import DEFAULT_MINUTES, MAX_MINUTES, Announcer, ClosureRefused, Closures, Outcome
 from .mode import ModeSwitch, OperatingMode, remember_mode, remembered_mode, starting_mode
 from .connectors import (
@@ -310,10 +311,12 @@ def _watch(args: argparse.Namespace) -> None:
     actuator = Actuator(store) if store is not None else None
     closes_everyone = _agent_closes_everyone()
     closures = Closures(store, agent_closes_everyone=closes_everyone) if store is not None else None
+    skeptic = Skeptic()
+    hole_watch = HoleWatch(closures, notifier.tell, skeptic=skeptic) if closures is not None else None
 
     def apply(mode: OperatingMode) -> None:
         _apply_mode(mode, approvals=approvals, responder=responder, analyst=analyst, verifier=verifier,
-                    llm=llm, verifier_llm=verifier_llm, closures=closures)
+                    llm=llm, verifier_llm=verifier_llm, closures=closures, skeptic=skeptic)
 
     switch = ModeSwitch(starting_mode(_remembered_mode(store), llm is not None),
                         model_available=llm is not None, apply=apply, agent_closes_everyone=closes_everyone,
@@ -323,8 +326,7 @@ def _watch(args: argparse.Namespace) -> None:
         threading.Thread(target=_enforce, args=(engine, actuator), daemon=True).start()
     if closures is not None:
         threading.Thread(target=_announce, args=(Announcer(closures, notifier.tell),), daemon=True).start()
-        threading.Thread(target=_tend_closures, args=(engine, closures, HoleWatch(closures, notifier.tell)),
-                         daemon=True).start()
+        threading.Thread(target=_tend_closures, args=(engine, closures, hole_watch), daemon=True).start()
     coordinator = None
     stop_agents = threading.Event()
     if args.adaptive_agents:
@@ -353,7 +355,7 @@ def _watch(args: argparse.Namespace) -> None:
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
               llm=llm, verifier=verifier, approvals=approvals, actuator=actuator, closures=closures,
-              switch=switch, notifier=notifier)
+              switch=switch, notifier=notifier, holes=hole_watch)
     except KeyboardInterrupt:
         pass
     finally:
@@ -428,7 +430,8 @@ def _tend_closures(engine: Engine, closures: Closures, holes: HoleWatch, interva
         attempt("reading the traffic", lambda: seen.extend(engine.incidents()))
         attempt("looking for a hole an attacker found", lambda: holes.poll(seen))
         attempt("following an attacker", lambda: follow(closures, seen))
-        time.sleep(interval)
+        # A closure waiting on the second look should not also wait out the interval.
+        time.sleep(min(interval, 0.25) if holes.pending() else interval)
 
 
 def _close(args: argparse.Namespace) -> None:
@@ -502,7 +505,7 @@ def _closures(args: argparse.Namespace) -> None:
 
 
 def _apply_mode(mode: OperatingMode, *, approvals, responder, analyst, verifier, llm, verifier_llm,
-                closures) -> None:
+                closures, skeptic=None) -> None:
     """One switch, set everywhere at once (see mirage.mode):
 
       deterministic  the rule decides and acts; no model is called; no agent closes a path
@@ -516,6 +519,10 @@ def _apply_mode(mode: OperatingMode, *, approvals, responder, analyst, verifier,
     verifier.use(verifier_llm if thinking else None)
     if closures is not None:
         closures.agent_may_act = mode is OperatingMode.AUTONOMOUS
+    if skeptic is not None:
+        # The second look at a finding: the verifier's model reviews it, the analyst's
+        # writes the fix — and in the deterministic mode neither is asked.
+        skeptic.use(verifier_llm if thinking else None, llm if thinking else None)
 
 
 def _remembered_mode(store) -> OperatingMode | None:

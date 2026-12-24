@@ -92,12 +92,12 @@ def serve(engine: Engine, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
           actuator: Actuator | None = None,
           closures: Closures | None = None,
           switch: ModeSwitch | None = None,
-          notifier: Notifier | None = None) -> None:
+          notifier: Notifier | None = None, holes=None) -> None:
     if app is not None and llm is not None:
         threading.Thread(target=_warm_decoys, args=(engine, app, llm), daemon=True).start()
     handler = _make_handler(engine, analyst, app, verifier, approvals, actuator,
                             hosts=allowed_hosts(host), closures=closures, switch=switch,
-                            notifier=notifier)
+                            notifier=notifier, holes=holes)
     ThreadingHTTPServer((host, port), handler).serve_forever()
 
 
@@ -159,7 +159,7 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                   token: str | None = None,
                   closures: Closures | None = None,
                   switch: ModeSwitch | None = None,
-                  notifier: Notifier | None = None) -> type[BaseHTTPRequestHandler]:
+                  notifier: Notifier | None = None, holes=None) -> type[BaseHTTPRequestHandler]:
     hosts = allowed_hosts(DEFAULT_HOST) if hosts is None else hosts
     token = token or secrets.token_urlsafe(32)   # one per process; stable across page refreshes
 
@@ -280,12 +280,12 @@ def _make_handler(engine: Engine, analyst: Analyst | None, app: AppModel | None,
                           enforcement=_enforcement(incidents, actuator),
                           csrf_token=token, posture=_posture(approvals, actuator, closures, switch),
                           closed=_closed_paths(closures, incidents),
-                          proposals=_proposals(closures)).encode("utf-8")
+                          proposals=_proposals(closures), looks=_looks(holes)).encode("utf-8")
             self._send(body, "text/html; charset=utf-8")
 
         def _vulnerabilities(self) -> None:
             body = render_vulnerabilities(
-                _findings(closures, engine.incidents()), csrf_token=token,
+                _findings(closures, engine.incidents(), _looks(holes)), csrf_token=token,
                 posture=_posture(approvals, actuator, closures, switch),
                 refresh_seconds=REFRESH_SECONDS).encode("utf-8")
             self._send(body, "text/html; charset=utf-8")
@@ -363,12 +363,21 @@ def _path_of(request) -> str:
     return request.path.split("?", 1)[0]
 
 
-def _findings(closures: Closures | None, incidents) -> list[Finding]:
+def _looks(holes) -> dict:
+    """The second look at each finding the hole watch has in view, by path."""
+    try:
+        return holes.reviews() if holes is not None else {}
+    except Exception:      # the console must render even if that reader breaks
+        return {}
+
+
+def _findings(closures: Closures | None, incidents, looks: dict | None = None) -> list[Finding]:
     """Every path that is closed, proposed, reopened or was closed earlier — each
     with the hostile requests that found it (from the live window), what the
     closure turned away, and a rule-based suggestion for the fix."""
     if closures is None:
         return []
+    looks = looks or {}
     try:
         active, proposals, history = closures.active(), closures.proposals(), closures.history()
         enforced = {reach: closures.enforced(reach) for reach in {bool(c.addresses) for c in active}}
@@ -417,7 +426,8 @@ def _findings(closures: Closures | None, incidents) -> list[Finding]:
             closure.path, closure.subtree, "closed", closure.reason, since=closure.since,
             until=closure.until, enforced=enforced[bool(closure.addresses)], turned_away=len(hits),
             addresses=len({request.src for request in hits if request.src}),
-            attacker=closure.addresses, group=closure.group, **evidence(matches)))
+            attacker=closure.addresses, group=closure.group,
+            look=None if closure.subtree else looks.get(closure.path), **evidence(matches)))
         listed.add((closure.path, closure.subtree, bool(closure.addresses)))
     for proposal in proposals:
         if any(closure.path == proposal.path and closure.subtree == proposal.subtree
@@ -430,6 +440,7 @@ def _findings(closures: Closures | None, incidents) -> list[Finding]:
             proposal.path, proposal.subtree, proposal.state.value, proposal.reason, proposal.by,
             since=proposal.since, until=proposal.until, proposal_id=proposal.id,
             minutes=proposal.minutes, attacker=proposal.addresses,
+            look=None if proposal.subtree else looks.get(proposal.path),
             **evidence(on(proposal.path, proposal.subtree))))
         listed.add((proposal.path, proposal.subtree, bool(proposal.addresses)))
     earlier = 0

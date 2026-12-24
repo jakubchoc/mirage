@@ -29,6 +29,7 @@ from .fingerprint import SENSITIVE_PATH, Request
 from .incident import Incident
 from .response import Stance
 from .tripwire import Touch
+from .skeptic import Review
 
 if TYPE_CHECKING:
     from .actuator import Outcome
@@ -130,7 +131,7 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
            live: bool = False, approvals: list | None = None,
            enforcement: dict[str, Outcome] | None = None, csrf_token: str = "",
            posture: Posture | None = None, closed: list[ClosedPath] | None = None,
-           proposals: list | None = None) -> str:
+           proposals: list | None = None, looks: dict | None = None) -> str:
     assessments = assessments or {}
     enforcement = enforcement or {}
     evidence = evidence or {}
@@ -153,7 +154,7 @@ def render(incidents: list[Incident], refresh_seconds: int = 0,
     body = _DETECTIONS.format(
         rows=rows, approvals=_approvals_banner(approvals or [], csrf_token),
         posture=_posture_bar(posture, csrf_token),
-        proposals=_proposals_panel(proposals or [], csrf_token),
+        proposals=_proposals_panel(proposals or [], csrf_token, looks),
         closures=_closures_panel(closed or [], csrf_token))
     return _PAGE.format(
         refresh=refresh, nav=_nav("Detections", live, {"Vulnerabilities": waiting}),
@@ -202,6 +203,7 @@ class Finding:
     probes: tuple[Probe, ...] = ()
     fix: tuple[str, ...] = ()
     references: tuple[tuple[str, str], ...] = ()   # (label, url)
+    look: Review | None = None  # the second look at the finding, when MIRAGE itself found it
 
 
 def render_vulnerabilities(findings: list[Finding], csrf_token: str = "",
@@ -275,6 +277,8 @@ def _finding(finding: Finding, csrf_token: str) -> str:
     if finding.by:
         why += f' <span class="vuln-by">— {html.escape(finding.by)}</span>'
     rows = [("Why", why), ("How it was found", _probes(finding.probes))]
+    if finding.look is not None:
+        rows.append(("Second look", _second_look(finding.look)))
     if finding.attacker and finding.status != "earlier":
         rows.append(("Closed to", f"one attacker — {_his(finding.attacker)}. Everyone else keeps using "
                                   f"the path. An address MIRAGE later links to him is added; one it has "
@@ -302,8 +306,15 @@ def _finding(finding: Finding, csrf_token: str) -> str:
         fixes = "".join(f"<li>{html.escape(line)}</li>" for line in finding.fix)
         refs = " ".join(f'<a class="ref" href="{html.escape(url, quote=True)}" rel="noreferrer">'
                         f'{html.escape(label)}</a>' for label, url in finding.references)
-        rows.append(("Suggested fix", f'<ul>{fixes}</ul>{refs}<div class="vuln-note">Rule-based suggestion '
-                                      f'from what was observed — not an analysis of your code.</div>'))
+        if finding.look is not None and finding.look.fix:
+            rows.append(("Suggested fix",
+                         f'<div class="vuln-fix" style="white-space:pre-line">{html.escape(finding.look.fix)}</div>'
+                         f'{refs}<div class="vuln-note">Written by the model '
+                         f'<code>{html.escape(finding.look.fix_model)}</code> from the facts on this card — it '
+                         f'has not seen your code. Check it before you rely on it.</div>'))
+        else:
+            rows.append(("Suggested fix", f'<ul>{fixes}</ul>{refs}<div class="vuln-note">Rule-based suggestion '
+                                          f'from what was observed — not an analysis of your code.</div>'))
     body = "".join(f"<dt>{name}</dt><dd>{value}</dd>" for name, value in rows)
     return (f'<div class="vuln {finding.status}"><div class="vuln-head">'
             f'<code>{html.escape(finding.path)}</code>'
@@ -360,7 +371,30 @@ def _close_buttons(verb: str, minutes: float, for_attacker: bool) -> str:
             f'<button formaction="/closures/accept" name="scope" value="everyone">Close for everyone</button>')
 
 
-def _proposals_panel(proposals: list, csrf_token: str = "") -> str:
+def _second_look(review: Review | None) -> str:
+    """How a finding fared when MIRAGE tried to explain it away (mirage.skeptic):
+    the rule's sentence, and a model's when one reviewed it. Every word of a
+    model is escaped; it is shown, never acted on from here."""
+    if review is None:
+        return ""
+    if review.pending:
+        badge = '<span class="badge pending">Second look pending</span>'
+    elif review.upheld:
+        badge = '<span class="badge ok">Holds</span>'
+    else:
+        badge = '<span class="badge neutral">Does not hold</span>'
+    parts = [f"Rule: {html.escape(review.account)}."]
+    if review.model:
+        parts.append(f'Model <code>{html.escape(review.model)}</code> '
+                     f'{"agrees" if review.model_holds else "doubts it"}: {html.escape(review.model_says)}')
+    if review.pending:
+        parts.append("A model's opinion is still out.")
+    if review.note:
+        parts.append(f"({html.escape(review.note)}.)")
+    return f'{badge} <span class="look-txt">{" ".join(parts)}</span>'
+
+
+def _proposals_panel(proposals: list, csrf_token: str = "", looks: dict | None = None) -> str:
     """What waits on the operator about a path: an agent asked to close it, or he
     reopened it and can close it again. The only way to close a path from here."""
     if not proposals:
@@ -374,8 +408,10 @@ def _proposals_panel(proposals: list, csrf_token: str = "") -> str:
                     f'{_clock(proposal.since)} UTC. An agent will not close it again on its own.')
             verb, badge = "Close again", '<span class="badge neutral">Reopened</span>'
         else:
+            look = "" if proposal.subtree else _second_look((looks or {}).get(proposal.path))
             text = (f'<code>{html.escape(proposal.path)}</code>{scope} — <b>{html.escape(proposal.by)}</b> '
                     f'proposes closing it{whom}: {html.escape(proposal.reason or "no reason given")}. '
+                    f'{f"""<span class="clos-effect">Second look — {look}</span>""" if look else ""}'
                     f'<span class="clos-effect">Nothing is closed until you press Close.'
                     f'{_ATTACKER_REACH if proposal.addresses else ""}</span>')
             verb, badge = "Close it", '<span class="badge pending">Pending</span>'

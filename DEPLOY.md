@@ -76,7 +76,7 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_LLM_KEY` | bearer token, if the endpoint needs one | unset |
 | `MIRAGE_LLM_MAX_TOKENS` | cap on a generation | built-in default |
 | `MIRAGE_LLM_TEMPERATURE` | sampling temperature | endpoint default |
-| `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the false-positive verifier on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
+| `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the second opinions — the false-positive verifier, and the second look at a hole an attacker found — on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
 | `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
 | `MIRAGE_MODE` | the mode a fresh console starts in: `deterministic` (rules only), `advisor` (AI advises, you approve) or `autonomous` (AI acts; needs a model). The console's own switch overrides it and is remembered | `advisor` with a model, `deterministic` without |
 | `MIRAGE_AGENT_CLOSES` | how far an agent may go when it closes a path by itself (Autonomous mode only): `attacker` — only to the attacker's addresses; `everyone` — it may also close a path for every client. MIRAGE's own hole watch never closes for everyone, whatever this says | `attacker` |
@@ -194,8 +194,8 @@ Three things keep a hold narrow, and the console names whichever applied:
 
 - **One address per session.** A session that blends several addresses is judged
   as a blend, so none of them is held. Run the console with `--group-by ip`
-  (add it to the `console` command in `docker-compose.yml`) so each address is
-  judged on its own.
+  (the `console` command in `docker-compose.yml` already does) so each address
+  is judged on its own.
 - **Anchored expiry.** A hold ends ten minutes after the address's last hostile
   request and is withdrawn at once if the verdict or your approval changes.
   Nothing is held for an attack that is already over.
@@ -228,7 +228,8 @@ from anything else — MIRAGE itself, when it sees an attacker find a hole, or
 `close --propose` — appears in the console as a proposal with **Close it** and
 **Dismiss**. In Autonomous mode MIRAGE closes such a path by itself only to the
 attacker who found the hole, never for everyone (README, "When an attacker finds
-a hole"); `python -m mirage holes <log> --group-by ip` shows what it finds in a log. A path you reopened is not closed again by an
+a hole") and only when a second look — a rule, and with a model configured a
+second model that can only veto — fails to explain the finding away; `python -m mirage holes <log> --group-by ip` shows what it finds in a log. A path you reopened is not closed again by an
 agent for a day, and stays listed with **Close again**.
 
 To refuse the path only to the attacker and keep it working for everyone else,

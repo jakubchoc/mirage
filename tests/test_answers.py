@@ -8,7 +8,9 @@ from pathlib import Path
 
 from mirage.__main__ import _request_logger
 from mirage.agentbait import AgentBait
-from mirage.answers import MAX_MS, SCAN_BYTES, SIGNS, Answer, answer_of, describe, observe, signs_in
+from mirage.answers import (
+    ASKED_BYTES, MAX_MS, SCAN_BYTES, SIGNS, Answer, answer_of, describe, observe, said, signs_in,
+)
 from mirage.appmodel import learn
 from mirage.closures import Closures
 from mirage.cluster import cluster
@@ -100,6 +102,41 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(observe(HTML, b"", 1e12).ms, MAX_MS)
 
 
+class EchoTests(unittest.TestCase):
+    """An app that repeats its input can be made to print an error on demand. The
+    edge marks a sign whose text the request itself carried — and keeps it."""
+    TRACE = b"You searched for: Traceback (most recent call last)"
+
+    def test_text_the_request_carried_is_marked_however_it_was_sent(self):
+        for asked in (said("/search?q=Traceback+%28most+recent+call+last%29"),
+                      said("/search?q=Traceback%2520%2528most%2520recent%2520call%2520last%2529"),
+                      said("/search", ["Mozilla/5.0", "Traceback (most recent call last)"]),
+                      said("/search", (), b"q=Traceback+(most+recent+call+last)")):
+            answer = observe(HTML, self.TRACE, 0.01, asked)
+            self.assertEqual((answer.signs, answer.echoed), (("stack_trace",), ("stack_trace",)), asked)
+
+    def test_an_error_the_request_did_not_carry_is_not_an_echo(self):
+        answer = observe(HTML, SHOWS["sql_error"][0], 0.01, said("/api/orders?id=1%27", ["sqlmap/1.7"]))
+        self.assertEqual((answer.signs, answer.echoed), (("sql_error",), ()))
+
+    def test_only_the_sign_that_was_sent_is_marked(self):
+        body = SHOWS["sql_error"][0] + b"\n" + self.TRACE
+        answer = observe(HTML, body, 0.01, said("/search?q=Traceback+(most+recent+call+last)"))
+        self.assertEqual((answer.signs, answer.echoed), (("sql_error", "stack_trace"), ("stack_trace",)))
+
+    def test_only_the_start_of_what_was_sent_is_compared(self):
+        padded = said("/search?q=" + "a" * ASKED_BYTES + "Traceback (most recent call last)")
+        self.assertEqual(observe(HTML, self.TRACE, 0.01, padded).echoed, ())
+        self.assertTrue(all(len(reading) <= ASKED_BYTES for reading in padded))
+
+    def test_the_log_carries_it_and_a_planted_line_cannot_invent_one(self):
+        answer = Answer(10, 1.0, ("sql_error",), ("sql_error",))
+        self.assertEqual(answer.fields(), {"bytes": 10, "ms": 1.0, "signs": ["sql_error"], "echo": ["sql_error"]})
+        self.assertEqual(answer_of(answer.fields()), answer)
+        planted = {"bytes": 1, "ms": 1, "signs": ["sql_error"], "echo": ["stack_trace", "nope", 7]}
+        self.assertEqual(answer_of(planted), Answer(1, 1.0, ("sql_error",)))
+
+
 class LogLineTests(unittest.TestCase):
     def test_a_line_from_the_edge_is_read_back(self):
         self.assertEqual(answer_of({"bytes": 512, "ms": 3.5, "signs": ["stack_trace", "sql_error"]}),
@@ -149,6 +186,11 @@ class EdgeTests(EdgeCase):
         self.get(query="id=1%27")
         self.assertEqual(self.logged[0]["answer"], Answer(len(SHOWS["sql_error"][0]), 20.0, ("sql_error",)))
         self.assertEqual(self.logged[0]["status"], 500)
+
+    def test_a_sign_whose_text_was_in_the_request_is_logged_as_an_echo(self):
+        self.app = Proxied(200, list(HTML), b"No results for: sqlite3.OperationalError")
+        self.get("/search", query="q=sqlite3.OperationalError")
+        self.assertEqual(self.logged[0]["answer"], Answer(40, 20.0, ("sql_error",), ("sql_error",)))
 
     def test_the_body_goes_to_the_client_untouched_and_into_no_log(self):
         self.app = Proxied(500, list(HTML), b"card 4111 1111 1111 1111 " + SHOWS["sql_error"][0])

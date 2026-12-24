@@ -60,6 +60,7 @@ from .campaign import context_by_actor
 from .approval import Mode as ApprovalMode
 from .answers import Answer
 from .attribution import follow
+from .holes import HoleWatch, find as find_holes
 from .closures import DEFAULT_MINUTES, MAX_MINUTES, Announcer, ClosureRefused, Closures, Outcome
 from .mode import ModeSwitch, OperatingMode, remember_mode, remembered_mode, starting_mode
 from .connectors import (
@@ -199,6 +200,11 @@ def main() -> None:
     closures_cmd.add_argument("--history", action="store_true",
                               help="also show recent closures, holds, reopenings and expiries")
 
+    holes_cmd = commands.add_parser("holes", help="list the holes attackers found in a log: requests of "
+                                                  "theirs the app visibly acted on (needs a log written by the edge)")
+    holes_cmd.add_argument("logfile")
+    _add_source_options(holes_cmd)
+
     evidence_cmd = commands.add_parser("evidence", help="build a tamper-evident forensic package per flagged actor")
     evidence_cmd.add_argument("logfile")
     evidence_cmd.add_argument("--out", default="evidence", help="directory for the signed JSON packages")
@@ -236,8 +242,27 @@ def main() -> None:
         _reopen(args)
     elif args.command == "closures":
         _closures(args)
+    elif args.command == "holes":
+        _holes(args)
     else:
         _remember(args)
+
+
+def _holes(args: argparse.Namespace) -> None:
+    records = read_all(args.logfile, _parse_for(args))
+    engine = Engine(window=max(DEFAULT_WINDOW, len(records)), group_by=group_field(args.group_by))
+    for record in records:
+        engine.add(record)
+    found = find_holes(engine.incidents())
+    if not found:
+        print("no hole found: no flagged session got an answer that shows the app acted on its request")
+        if not any("bytes" in record for record in records):
+            print("(this log says nothing about the app's answers — only a log written by the edge does)")
+        return
+    for hole in found:
+        print(f"{'CONFIRMED' if hole.confirmed else 'suspected'}  {hole.path}  —  {hole.reason}")
+        who = f"from {', '.join(hole.addresses)}" if hole.addresses else "no address a closure may name"
+        print(f"           found by {', '.join(hole.actors)} ({who})")
 
 
 def _add_source_options(command: argparse.ArgumentParser) -> None:
@@ -298,7 +323,8 @@ def _watch(args: argparse.Namespace) -> None:
         threading.Thread(target=_enforce, args=(engine, actuator), daemon=True).start()
     if closures is not None:
         threading.Thread(target=_announce, args=(Announcer(closures, notifier.tell),), daemon=True).start()
-        threading.Thread(target=_follow_attackers, args=(engine, closures), daemon=True).start()
+        threading.Thread(target=_tend_closures, args=(engine, closures, HoleWatch(closures, notifier.tell)),
+                         daemon=True).start()
     coordinator = None
     stop_agents = threading.Event()
     if args.adaptive_agents:
@@ -321,6 +347,9 @@ def _watch(args: argparse.Namespace) -> None:
     if actuator is not None:
         print("enforcement: a cleared SLOW is sent to the edge as an expiring directive; "
               "the console shows whether an edge is carrying it out")
+    if closures is not None:
+        print("holes: an attacker's request the app visibly acted on is asked about — the path is closed "
+              "to him without asking only in the Autonomous mode, and never for everyone")
     try:
         serve(engine, host=args.host, port=args.port, analyst=analyst, app=responder.app,
               llm=llm, verifier=verifier, approvals=approvals, actuator=actuator, closures=closures,
@@ -379,19 +408,26 @@ def _agent_closes_everyone(env=os.environ) -> bool:
     return env.get("MIRAGE_AGENT_CLOSES", "").strip().lower() == "everyone"
 
 
-def _follow_attackers(engine: Engine, closures: Closures, interval: float = 2.0) -> None:
-    """Keep each attacker's closure on all of him: an address newly attributed to
-    him is added to it, for the time it has left (mirage.attribution)."""
-    failing = False
+def _tend_closures(engine: Engine, closures: Closures, holes: HoleWatch, interval: float = 2.0) -> None:
+    """Every two seconds: ask about any hole an attacker has just found
+    (mirage.holes), then keep each attacker's closure on all of him — an address
+    newly attributed to him is added for the time it has left (mirage.attribution)."""
+    failing: set[str] = set()
+
+    def attempt(what: str, step) -> None:
+        try:                         # one bad pass must not end it; what is closed stands as it is
+            step()
+            failing.discard(what)
+        except Exception as error:
+            if what not in failing:
+                print(f"closures: {what} failed ({type(error).__name__}); retrying", file=sys.stderr)
+            failing.add(what)
+
     while True:
-        try:
-            follow(closures, engine.incidents())
-            failing = False
-        except Exception as error:   # one bad pass must not end it; the closure stands as it is
-            if not failing:
-                print(f"closures: following an attacker failed ({type(error).__name__}); retrying",
-                      file=sys.stderr)
-            failing = True
+        seen: list = []
+        attempt("reading the traffic", lambda: seen.extend(engine.incidents()))
+        attempt("looking for a hole an attacker found", lambda: holes.poll(seen))
+        attempt("following an attacker", lambda: follow(closures, seen))
         time.sleep(interval)
 
 

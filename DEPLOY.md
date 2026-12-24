@@ -79,7 +79,7 @@ Every variable is in `.env.example` with a comment; this is the summary.
 | `MIRAGE_VERIFIER_BASE` / `_MODEL` / `_KEY` | run the false-positive verifier on a different (even stronger) model | reuse `MIRAGE_LLM_*` |
 | `MIRAGE_NOTIFY_WEBHOOK` | alert on every acted verdict (Slack/Discord/custom; comma-separate several) | terminal only |
 | `MIRAGE_MODE` | the mode a fresh console starts in: `deterministic` (rules only), `advisor` (AI advises, you approve) or `autonomous` (AI acts; needs a model). The console's own switch overrides it and is remembered | `advisor` with a model, `deterministic` without |
-| `MIRAGE_AGENT_CLOSES` | how far an agent may go when it closes a path by itself (Autonomous mode only): `attacker` — only to the attacker's addresses; `everyone` — it may also close a path for every client | `attacker` |
+| `MIRAGE_AGENT_CLOSES` | how far an agent may go when it closes a path by itself (Autonomous mode only): `attacker` — only to the attacker's addresses; `everyone` — it may also close a path for every client. MIRAGE's own hole watch never closes for everyone, whatever this says | `attacker` |
 | `MIRAGE_AUTONOMY` / `MIRAGE_APPROVAL` | older way to pick the starting mode, read only when `MIRAGE_MODE` is unset: `autonomous` (without `supervised`) starts Autonomous, `supervised` starts Advisor | `advise` / `auto` |
 | `MIRAGE_TRUSTED_PROXIES` | who may set `CF-Connecting-IP`: the addresses/CIDR ranges of the proxy in front of the edge, or `none` if clients connect directly. Until set, the edge slows nobody | unset (enforcement off) |
 | `MIRAGE_CONSOLE_HOSTS` | extra host names the console answers to, comma-separated (it always answers to `127.0.0.1`, `localhost`, `[::1]`) | unset |
@@ -224,8 +224,11 @@ closed, whether an edge is enforcing it, what it has turned away, and offers
 
 Every closure is announced when it is made (terminal, and `MIRAGE_NOTIFY_WEBHOOK`),
 whoever made it. Outside Autonomous mode nothing but you closes a path: a request
-from anything else (`close --propose` today) appears in the console as a proposal
-with **Close it** and **Dismiss**. A path you reopened is not closed again by an
+from anything else — MIRAGE itself, when it sees an attacker find a hole, or
+`close --propose` — appears in the console as a proposal with **Close it** and
+**Dismiss**. In Autonomous mode MIRAGE closes such a path by itself only to the
+attacker who found the hole, never for everyone (README, "When an attacker finds
+a hole"); `python -m mirage holes <log> --group-by ip` shows what it finds in a log. A path you reopened is not closed again by an
 agent for a day, and stays listed with **Close again**.
 
 To refuse the path only to the attacker and keep it working for everyone else,

@@ -235,13 +235,16 @@ class Closures:
     # ------------------------------------------------- an agent (or any proposer)
 
     def request(self, path: str, *, reason: str, by: str, subtree: bool = False,
-                minutes: float = DEFAULT_MINUTES, addresses: Iterable[str] | str = ()) -> Requested:
+                minutes: float = DEFAULT_MINUTES, addresses: Iterable[str] | str = (),
+                certain: bool = True) -> Requested:
         """Ask for a path to be closed — with `addresses`, only to the attacker
         they belong to. This is the ONLY entry point for anything that is not the
         operator, and it decides by the rule at the top of this module: close it
         (the autonomous mode within the reach it is allowed, or the operator
         already closed this himself), ask him (everything else), or leave it
-        alone (he reopened or dismissed it)."""
+        alone (he reopened or dismissed it). A caller that is not sure of what it
+        found says `certain=False`: that is only ever a question for the operator,
+        in every mode."""
         path, addresses = closable(path), _addresses(addresses)
         _minutes(minutes)
         rows = self._rows(path, subtree)
@@ -253,7 +256,8 @@ class Closures:
                 return Requested(Outcome.OVERRULED, proposal=row)
         standing = next((row for row in rows if _same_reach(row.addresses, addresses)), None)
         state = standing.state if standing is not None else None
-        allowed = self._agent_may_act and (bool(addresses) or self._agent_closes_everyone)
+        allowed = (certain is True and self._agent_may_act
+                   and (bool(addresses) or self._agent_closes_everyone))
         if state is State.APPROVED or allowed:
             try:
                 closure = self._close(path, subtree, minutes, f"{reason} — closed by {by}"[:_MAX_TEXT], addresses)

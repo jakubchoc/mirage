@@ -90,6 +90,7 @@ and writes three things about it into the request log (`mirage/answers.py`):
 | `bytes` | the size of the body the app sent |
 | `ms` | how long the app took to answer |
 | `signs` | names of tell-tale patterns found in the first 64 kB of a text body: `sql_error`, `stack_trace`, `debug_page`, `file_content`, `secret_material`, `command_output`, `directory_listing`, `path_disclosure` |
+| `echo` | those of the signs whose text was also in the request itself (target, headers or body; as sent or percent-decoded) — the app may only be repeating it |
 
 **It never writes the body, or any piece of it.** A response can carry exactly
 the data an attacker is after; a defender that copied it into its own log would
@@ -100,10 +101,10 @@ the log.
 
 A sign is a hint, not a finding. An app that reflects input can be made to print
 a stack-trace line on demand, so an attacker can forge one; honest pages mention
-SQL too. Nothing acts on a sign today: the Vulnerabilities page shows them next
-to the requests that drew them. They are what the agent that recognises "this
-attacker found a hole" will read, and it will have to treat them as
-attacker-influenced input.
+SQL too. The edge marks the plainest forgery as an `echo`; it keeps the sign,
+because dropping it would let an attacker hide a real error by sending its text
+along. What reads the signs is `mirage/holes.py` (see "When an attacker finds a
+hole" below), and it treats them as attacker-influenced input throughout.
 
 A request the edge answered by itself — a decoy, a closed path, a held request it
 refused — has no answer from the app and none is logged. A log that does not come
@@ -188,14 +189,13 @@ The console can reopen any closed path, but it can close **only a path that is
 already proposed**, named by the proposal's id — never a path typed into a form.
 So a forged or tricked request to the console cannot choose what gets closed.
 
-> **Not built yet.** The door and its rules are built and tested; the agent that
-> recognizes "this attacker found a hole", has it verified, and walks through the
-> door is not. Today a request arrives from `python -m mirage close <path>
-> --propose` (which always proposes) or from you. So in Autonomous mode nothing
-> closes a path by itself yet — the mode already governs slowing and decoying.
-> The same holds for the reach: nothing yet decides by itself that a closure
-> should be for one attacker; `close --attacker` and `close --propose --attacker`
-> are how it is asked for today.
+> **What walks through the door today.** `mirage/holes.py` — a fixed rule that
+> reads the app's answers (see "When an attacker finds a hole") — and
+> `python -m mirage close <path> --propose`, which always proposes.
+> **Not built yet:** the per-attacker model agent that reasons about a finding,
+> and the second agent that tries to disprove it before anything is closed. Until
+> they exist, a closure made without you rests on a rule — which is why it is
+> kept to the attacker's own addresses and never reaches everyone.
 
 ## Closing a path only for the attacker
 
@@ -238,6 +238,66 @@ gets its first few requests through, until its session is flagged and linked —
 an attacker with many addresses gets a few requests per address. When that is too
 many, close the path for everyone; a proposal about one attacker carries that
 button too.
+
+## When an attacker finds a hole
+
+The detector says who is attacking; `mirage/holes.py` says where one of them got
+somewhere. `find()` reads the incidents in view and is pure. `HoleWatch.poll()`
+runs in `watch` every two seconds — the same loop that widens closures — and is
+the only thing in MIRAGE that asks to close a path on its own.
+
+**What counts.** A request from a flagged attacker, and an answer that shows the
+app acted on what it was sent:
+
+| the answer shows | meaning | finding |
+| --- | --- | --- |
+| `sql_error` | the input reached a query | SQL injection |
+| `file_content`, `secret_material` | the input chose the file | file read |
+| `command_output` | the input reached a shell | command injection |
+
+It is **confirmed** when the sign is not an `echo` and no visitor's request to the
+same path gets it. It is only **suspected** when the sign is an echo or visitors
+get it too, when the answer shows only a `stack_trace` or `debug_page`, or when
+an attack payload was answered 2xx with at least four times (and 512 bytes) more
+than the largest answer the path sent a visitor, three visitor answers being the
+least that says what a path sends.
+
+**Whose request it was goes by address, not by session.** The segmenter cuts one
+client's traffic into stretches, and some of an attacker's look calm. Every
+request from an address a flagged session came from is read as his; a visitor is
+a calm session from an address no flagged session came from. So an attacker's
+quiet stretch can neither hide a probe nor vouch for the page. Any of his
+requests counts, whatever it carried: the first probe that pays off is a lone
+quote, which no payload pattern calls an attack.
+
+**What follows.** Everything goes through `Closures.request()`, so the mode, the
+operator's earlier word and the announcements apply as to any asker:
+
+| finding | what `HoleWatch` asks | Deterministic / Advisor | Autonomous |
+| --- | --- | --- | --- |
+| confirmed, seen in the last ten minutes, address nameable | close the path to him | proposal | closed to him, 15 minutes |
+| anything else | the same, marked `certain=False` | proposal | proposal |
+
+It asks once per finding and again only for something new — a later request, a
+suspicion that became confirmed, another address. Once it has named an attacker
+that naming stands even if his address later starts to look shared. Looking
+again never extends a closure; if he returns after it expired and the hole
+answers him again, it is closed again. At most 8 of its proposals wait at once. A
+hole on the front page cannot be closed (the root never is), so it is announced
+once as `HOLE FOUND` and left to be fixed in the app. A finding older than ten
+minutes — a restart replays the log — is reported, not acted on.
+
+**Doubt lowers, it never hides.** An attacker who has read the rule can plant
+either doubt: send the error text along, or provoke the error from a clean
+address first. Both turn a closure into a proposal; neither removes the finding.
+
+**Never for everyone.** A sign can be provoked, so the most a forged one may cost
+without a human is the path, for the client that forged it. When nobody can be
+named the request is for everyone and `certain=False` — a proposal even where
+`MIRAGE_AGENT_CLOSES=everyone` is set.
+
+`python -m mirage holes <log> --group-by ip` prints what `find()` sees in a
+finished log.
 
 ## The Vulnerabilities page
 
@@ -286,6 +346,12 @@ closed by hand before any attack shows a reason and no finder.
   answered is kept as a size, a time and names from a fixed list; knowing the
   patterns lets an attacker forge a name (by making the app echo text), which is
   why a name is treated as a hint — it does not let him read or plant content.
+- **A forged sign buys him nothing.** The patterns are public, and an app that
+  repeats input will print any of them. The edge marks a sign whose text was in
+  the request, which lowers the finding to suspected; and a finding closes a path
+  without the operator only to the addresses of the attacker who produced it,
+  never for everyone. Planting a doubt lowers a real finding to a proposal; it
+  cannot make it disappear.
 - **MIRAGE cannot be turned into the weapon cheaply.** Closing a path is a
   denial of that path, so the obvious abuse is to provoke closures. The bounds are
   the answer: an agent closes by itself only in the one mode you opted into, never
@@ -300,6 +366,13 @@ closed by hand before any attack shows a reason and no finder.
   gets a few requests through before it is flagged and added; IPv6 privacy
   addresses and large proxy pools make that cheap for him. Sharing an address
   with normal users (carrier NAT) protects him from this reach altogether.
+- A hole is noticed only when the app answers loudly: error text, file contents,
+  command output. Blind injection, an authentication bypass, or stolen data that
+  looks like an ordinary page leave no sign. The echo check covers input sent as
+  is or percent-encoded, not input the app decodes some other way.
+- A finding is a fixed rule's reading of an answer, not an agent's verified
+  conclusion. An attacker who also browses normally from the same address is not
+  named, so his finding becomes a proposal rather than a closure.
 - The first seconds of an attack run at full speed: detection, then a hand-over
   of a couple of seconds.
 - Responses are read whole before they are sent on; WebSockets and other

@@ -116,6 +116,19 @@ def addresses_of(known: Iterable[str], incidents: list[Incident]) -> tuple[str, 
     return tuple(sorted(found))
 
 
+def nameable(sessions: Iterable[Incident], incidents: list[Incident]) -> tuple[str, ...]:
+    """The addresses a closure may name for these flagged sessions: each one's
+    single address, never one that also carries normal traffic. Empty when none
+    of them can be named — then only closing for everyone is left, and that is
+    the operator's call."""
+    found = {address for incident in sessions if incident.detection.verdict.is_attacker
+             and (address := _address(incident)) is not None}
+    if not found:
+        return ()
+    hostile = [incident for incident in incidents if incident.detection.verdict.is_attacker]
+    return tuple(sorted(found - _shared_addresses(incidents, hostile)))
+
+
 def going_after(closure, incidents: list[Incident]) -> set[str]:
     """Addresses whose flagged session asked for the path this closure is on —
     under any spelling a router might accept. Addresses that also carry normal

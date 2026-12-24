@@ -36,7 +36,7 @@ from .agentbait import AgentBait, AgentSignal
 from .actions.gateway import validate_id
 from .actions.blocks import BlockStore
 from .agents.capture import ResponseCapture, ResponseOrigin
-from .answers import Answer, observe
+from .answers import Answer, observe, said
 from .detector import classify
 from .directives import MARK_BLOCKED, MARK_REFUSED, MARK_SLOW, DirectiveFeed, normalize_client
 from .fingerprint import Request
@@ -282,7 +282,9 @@ class Edge:
         # What the app itself sent, before we weave anything in — and nothing when
         # the app did not answer at all (our own 502).
         answer = (None if response.origin is ResponseOrigin.PROXY_ERROR
-                  else observe(response.headers, response.body, self.timer() - started))
+                  else observe(response.headers, response.body, self.timer() - started,
+                               said(f'{request.get("path", "")}?{request.get("query", "")}',
+                                    headers.values(), body)))
         self._remember(session, request, response.status)
         if method.upper() != "HEAD":
             response = self._maybe_inject(response, session)

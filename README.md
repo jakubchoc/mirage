@@ -4,7 +4,7 @@
 [![License: AGPL-3.0](https://img.shields.io/github/license/jakubchoc/mirage?color=2f6f4f)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-2f6f4f?logo=python&logoColor=white)](#run-it)
 [![Dependencies](https://img.shields.io/badge/dependencies-none%20(stdlib%20only)-2f6f4f)](#run-it)
-[![Tests](https://img.shields.io/badge/tests-684%20passing-2f6f4f)](tests)
+[![Tests](https://img.shields.io/badge/tests-730%20passing-2f6f4f)](tests)
 
 [Try it](#try-it-in-30-seconds) · [Screenshots](#screenshots) · [Run it](#run-it) · [Deploy](DEPLOY.md) · [Concept](CONCEPT.md) · [Contributing](CONTRIBUTING.md) · [License](#license)
 
@@ -473,11 +473,8 @@ it is closed too; only requests that pass through the edge are covered; closing 
 path to the attacker knows him by his addresses, so a brand-new address gets its
 first few requests through before it is flagged and added — against an attacker
 with many addresses, or a hole that must not be touched even once more, close it
-for everyone; the
-suggested fix is chosen by rule from the class of attack, not from your code; and
-the agent that recognizes a hole and asks for the closure by itself is not built
-yet — today a request comes from you or from `close --propose`, through the same
-door and the same bounds an agent will use.
+for everyone; and the
+suggested fix is chosen by rule from the class of attack, not from your code.
 
 ### What the app answered — kept as a size, a time and a name
 To tell that an attack got somewhere, MIRAGE looks at what your app sent back.
@@ -497,9 +494,55 @@ own log would be the next target. The Vulnerabilities page shows, per attacker,
 how large and slow the app's answers were and which signs they showed.
 
 Honest limits: a sign is a hint, not proof — an app that echoes input can be made
-to print one, and nothing acts on signs yet; only the first 64 kB of a text
-response is searched; and only the edge's own log carries answers (a plain nginx
-access log does not).
+to print one. The edge marks a sign whose text was in the request itself
+(`"echo": ["sql_error"]`), as sent or percent-encoded, but not input the app
+decodes some other way. Only the first 64 kB of a text response is searched, and
+only the edge's own log carries answers (a plain nginx access log does not).
+
+### When an attacker finds a hole — MIRAGE notices, and asks or closes it to him
+`watch` reads what the app answered to every request from a flagged attacker
+(`mirage/holes.py`). An answer that shows the app *acted on* what it was sent is
+a hole he has found:
+
+| the app answered with | what it shows | finding |
+| --- | --- | --- |
+| database error text | his input reached a query | SQL injection |
+| system file contents, key material | his input chose the file | file read |
+| shell command output | his input reached a shell | command injection |
+
+That is **confirmed** when the text was not in his own request and no visitor
+gets the same answer on that path. Weaker evidence is only **suspected**: the
+same signs when his request carried the text itself (the app may only be
+repeating it) or visitors get it too (the page may just be broken), a bare stack
+trace or debug page, or an attack payload answered with at least four times more
+than the path ever sends a visitor.
+
+What MIRAGE then does — the loop runs every two seconds:
+
+| | Deterministic / Advisor | Autonomous |
+| --- | --- | --- |
+| confirmed, and his address can be named | a **proposal** in the console: *Close for the attacker* · *Close for everyone* · *Dismiss* | the path is **closed to him** (all his addresses, 15 minutes); you are alerted and *Reopen now* undoes it |
+| suspected, or nobody to name, or older than ten minutes | a proposal | a proposal |
+
+It never closes a path for everyone by itself, whatever `MIRAGE_AGENT_CLOSES`
+says. An attacker can provoke a sign — a search page that repeats its input will
+"print a database error" on request — so the most a forged sign can do without
+you is close a path to the client that forged it. A doubt lowers a finding to
+suspected and never hides it: otherwise an attacker could make a real hole
+invisible by planting the doubt himself. It asks once per finding, keeps at most
+8 of its own proposals waiting, and leaves alone what you reopened or dismissed.
+
+`python -m mirage holes requests.jsonl --group-by ip` lists what it finds in a
+finished log.
+
+Honest limits: it sees only holes that answer loudly — a blind injection, a
+login bypass, or stolen data that looks like a normal page leave no sign; it
+reads only attackers the detector already flagged; an attacker who also browses
+normally from the same address looks like a shared address, is not named, and so
+gets a proposal instead of a closure; the finding is a fixed rule's reading of
+the answer, not yet a second agent's verification; a hole on the front page can
+only be reported, since the root is never closed. Tested live on localhost with
+a demo shop, not yet against ARTEX.
 
 ### A report you can hand to a human
 `mirage report <log> report.md` writes a portable incident report per flagged
@@ -573,6 +616,7 @@ mirage/                 the detection spine (pillar 1, runnable)
   closures.py           close a path at the edge — for everyone, or only for one attacker — for a limited time; proposals, reopen, and the operator's word standing
   attribution.py        which addresses belong to one attacker, so a path closed to him follows him and reaches nobody else
   answers.py            what the edge keeps of the app's responses: size, time, names of tell-tale patterns — never a body
+  holes.py              reads those answers for a hole an attacker found and asks to close the path — to him, never for everyone by itself
   mode.py               the one switch: deterministic | advisor | autonomous, and what each sets
   paths.py              read a request path every way a router might, so a closed path has no second spelling
   actuator.py           turn a cleared SLOW into a hold on the attacker's address, and say what was enforced

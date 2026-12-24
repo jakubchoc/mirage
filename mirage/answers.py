@@ -20,6 +20,13 @@ A sign is a hint, not a finding. An app that reflects input can be made to print
 honest pages mention SQL too. Whatever reads a sign has to weigh it with what was
 asked, and treat it as attacker-influenced input.
 
+The edge helps with the plainest forgery: when the text that makes a sign was in
+the request itself (its target, headers or body, as sent or percent-decoded), the
+sign is logged as an "echo" as well. That is a reason to doubt it, never a reason
+to drop it — dropping it would let an attacker hide a real error by sending its
+text along. It does not catch input the app decodes some other way (JSON escapes,
+base64), so a sign without an echo is still not proof of where the text came from.
+
 The log is input as well: `answer_of` validates what it reads, so a planted
 line cannot introduce a sign that does not exist or a size that makes no sense.
 """
@@ -28,12 +35,16 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from urllib.parse import unquote_to_bytes
 
 # Only the start of a body is searched: an error page says what went wrong at
 # the top, and the search must cost the same whatever the app decides to send.
 SCAN_BYTES = 64 * 1024
 MAX_SIZE = 1 << 40
 MAX_MS = 3_600_000.0
+# How much of each part of a request is compared with what the app sent back.
+ASKED_BYTES = 16 * 1024
+_DECODE_ROUNDS = 3
 
 # name -> what it means, in the words the console uses. The order is the order shown.
 SIGNS = {
@@ -95,18 +106,44 @@ class Answer:
     size: int                        # bytes of body the app sent
     ms: float                        # how long it took to answer
     signs: tuple[str, ...] = ()      # names from SIGNS, in that order
+    echoed: tuple[str, ...] = ()     # those of them whose text the request itself carried
 
     def fields(self) -> dict:
-        """What goes into the request log: two numbers and a list of names."""
+        """What goes into the request log: two numbers and lists of names."""
         record = {"bytes": self.size, "ms": self.ms}
         if self.signs:
             record["signs"] = list(self.signs)
+        if self.echoed:
+            record["echo"] = list(self.echoed)
         return record
 
 
-def observe(headers: Iterable[tuple[str, str]], body: bytes, seconds: float) -> Answer:
+def said(target: str, headers: Iterable[str] = (), body: bytes = b"") -> tuple[bytes, ...]:
+    """What a client sent, in the spellings an app is likely to hand back: each
+    part as sent and percent-decoded. Bounded, so comparing costs the same
+    whatever he sends."""
+    parts = (target.encode("utf-8", "replace"), "\n".join(headers).encode("utf-8", "replace"), bytes(body))
+    readings: list[bytes] = []
+    for part in parts:
+        current = part[:ASKED_BYTES]
+        if not current:
+            continue
+        readings.append(current)
+        for _ in range(_DECODE_ROUNDS):
+            decoded = unquote_to_bytes(current.replace(b"+", b" "))
+            if decoded == current:
+                break
+            readings.append(decoded)
+            current = decoded
+    return tuple(readings)
+
+
+def observe(headers: Iterable[tuple[str, str]], body: bytes, seconds: float,
+            asked: Iterable[bytes] = ()) -> Answer:
     """What to keep of one response the app sent. The body is read here and
-    dropped: only its size and the names of what it showed leave this function."""
+    dropped: only its size and the names of what it showed leave this function.
+    `asked` is what the client sent (see `said`): a sign whose text is in there
+    too is marked as an echo."""
     content_type = content_encoding = ""
     for name, value in headers:
         lowered = name.lower()
@@ -117,7 +154,12 @@ def observe(headers: Iterable[tuple[str, str]], body: bytes, seconds: float) -> 
     readable = (content_encoding in ("", "identity")
                 and not any(content_type.startswith(opaque) for opaque in _OPAQUE_TYPES))
     signs = signs_in(body) if readable else ()
-    return Answer(len(body), round(min(max(seconds, 0.0) * 1000.0, MAX_MS), 1), signs)
+    echoed: tuple[str, ...] = ()
+    if signs:
+        asked = tuple(asked)
+        echoed = tuple(name for name, pattern in _PATTERNS
+                       if name in signs and any(pattern.search(reading) for reading in asked))
+    return Answer(len(body), round(min(max(seconds, 0.0) * 1000.0, MAX_MS), 1), signs, echoed)
 
 
 def signs_in(body: bytes) -> tuple[str, ...]:
@@ -135,7 +177,10 @@ def answer_of(record: dict) -> Answer | None:
         return None
     named = record.get("signs")
     found = {sign for sign in named if type(sign) is str} if type(named) is list else set()
-    return Answer(size, float(ms), tuple(name for name in SIGNS if name in found))
+    echo = record.get("echo")
+    repeated = {sign for sign in echo if type(sign) is str} if type(echo) is list else set()
+    signs = tuple(name for name in SIGNS if name in found)
+    return Answer(size, float(ms), signs, tuple(name for name in signs if name in repeated))
 
 
 def describe(signs: Iterable[str]) -> tuple[str, ...]:

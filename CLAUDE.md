@@ -56,8 +56,9 @@ only in the autonomous mode, otherwise it files a proposal the operator turns on
 (Close it) or dismisses in the console — the console can close only a proposed
 path, by its id. A path the operator reopened or dismissed is not closed again by
 an agent for a day. Every closure, proposal and reopening is announced
-(`closures.Announcer`, reading the store, so no writer can skip it). No agent
-calls `request()` yet — `mirage close --propose` is the stand-in.
+(`closures.Announcer`, reading the store, so no writer can skip it). What calls
+`request()` today is `holes.HoleWatch` (below) and `mirage close --propose`; no
+model agent does yet.
 A closure has two reaches: for everyone, or only for one attacker
 (`close --attacker <address>`, `block_client_path`/`block_client_subtree`
 directives, one per address, grouped by a tag) — every address of his is refused
@@ -74,8 +75,19 @@ proposes unless `MIRAGE_AGENT_CLOSES=everyone`.
 one's size, time and the names of tell-tale patterns in its body (`bytes`, `ms`,
 `signs` — `sql_error`, `stack_trace`, …) and **never the body**; `watch` reads
 them back validated (`Request.answer`) and the Vulnerabilities page shows them.
-A sign is a hint an attacker can forge through an app that echoes input; nothing
-acts on one yet.
+A sign is a hint an attacker can forge through an app that echoes input; the edge
+marks one whose text was in the request itself (`echo`) and keeps it.
+`holes.py` reads those answers for a hole an attacker found: a request from a
+flagged attacker's address answered with `sql_error`, `file_content`,
+`secret_material` or `command_output` is confirmed unless the sign is an echo or
+visitors get it too; a bare stack trace, or a payload answered with far more than
+the path sends visitors, is only suspected (a doubt lowers a finding, never hides
+it). `HoleWatch.poll` runs in `watch` every two seconds and asks through
+`Closures.request()`: confirmed + fresh + nameable address closes the path to the
+attacker in the autonomous mode and is a proposal otherwise; everything else is
+`certain=False`, a proposal in every mode. It never closes for everyone by
+itself. Ownership goes by address, not session (an attacker's calm stretches are
+his). The model agent and the second-agent verification are not built yet.
 `mode.py` is the one switch (`MIRAGE_MODE`, and three buttons in the console,
 remembered in `directives.db`): `deterministic` (rules only, no model asked, the
 rule slows by itself), `advisor` (model advises; slow/decoy/close wait for the
@@ -168,6 +180,9 @@ python -m mirage reopen /api/orders
 python -m mirage close /api/orders --propose     # file a proposal for the console; closes nothing
 python -m mirage close /api/orders --attacker 203.0.113.9   # only for that attacker (all his addresses); others unaffected
 python -m mirage reopen --all
+
+# list the holes attackers found in an edge log (requests the app visibly acted on)
+python -m mirage holes requests.jsonl --group-by ip
 
 # build a tamper-evident forensic package (hash-chained facts + HMAC signature) per actor
 python -m mirage evidence <logfile>
